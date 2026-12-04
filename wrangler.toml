@@ -17,9 +17,9 @@ custom_domain = true
 binding = "CACHE"
 id = "fa20a13348bf4f0ab7289dbad534ec11"
 
-# Every six hours, refresh 20 entries in order of last attempt, then clean up.
+# Every 15 minutes, refresh up to 40 due entries (at most four per host).
 [triggers]
-crons = ["0 */6 * * *"]
+crons = ["*/15 * * * *"]
 
 [[d1_databases]]
 binding = "DB"
@@ -36,6 +36,7 @@ queue = "agentsweb-revalidate"
 max_batch_size = 2
 max_batch_timeout = 5
 max_retries = 3
+max_concurrency = 3
 
 [observability]
 enabled = true
@@ -66,6 +67,7 @@ queue = "agentsweb-preview-revalidate"
 max_batch_size = 2
 max_batch_timeout = 5
 max_retries = 3
+max_concurrency = 3
 
 [env.preview.triggers]
 crons = []

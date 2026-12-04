@@ -1,75 +1,77 @@
+import { watchScript } from "./site-client-watch.js";
+import { statusScript } from "./site-client-status.js";
+
 export const siteScript = String.raw`
+(() => {
 'use strict';
-const $=id=>document.getElementById(id);
-for(const button of document.querySelectorAll('.copy-command')) button.addEventListener('click',async()=>{try{await navigator.clipboard.writeText('npx -y intercept-mcp');button.textContent='Copied';}catch{button.textContent='Select to copy';}});
-if($('request-form')){
-  let mode='fetch',view='readable',last=null,controller=null;
-  const input=$('request-input'),output=$('output'),status=$('request-status');
-  function setMode(next){mode=next;for(const b of document.querySelectorAll('[data-mode]'))b.setAttribute('aria-pressed',String(b.dataset.mode===mode));input.type=mode==='fetch'?'url':'text';$('input-label').textContent=mode==='fetch'?'Page URL':mode==='ask'?'Search indexed passages':'Research query';input.value=mode==='fetch'?'https://react.dev/reference/react/useState':mode==='ask'?'react useState':'React state updates';}
-  for(const b of document.querySelectorAll('[data-mode]'))b.addEventListener('click',()=>setMode(b.dataset.mode));
-  for(const b of document.querySelectorAll('[data-example]'))b.addEventListener('click',()=>{input.value=mode==='fetch'?(b.dataset.example==='react'?'https://react.dev/reference/react/useState':'https://docs.python.org/3/tutorial/controlflow.html'):(b.dataset.example==='react'?'react useState':'python for statement');input.focus();});
-  function el(tag,text,cls){const node=document.createElement(tag);node.textContent=text;if(cls)node.className=cls;return node;}
-  function inline(text,node){
-    const pattern=/(\[[^\]\n]+\]\(https?:\/\/[^\s)]+\)|\*\*[^*]+\*\*|\x60[^\x60]+\x60)/g;let position=0;
-    for(const match of text.matchAll(pattern)){
-      node.append(document.createTextNode(text.slice(position,match.index)));const token=match[0];
-      if(token.startsWith('[')){const link=token.match(/^\[([^\]]+)\]\((.+)\)$/);const a=el('a',link[1]);a.href=link[2];a.target='_blank';a.rel='noopener noreferrer';node.append(a);}
-      else if(token.startsWith('**'))node.append(el('strong',token.slice(2,-2)));
-      else node.append(el('code',token.slice(1,-1)));
-      position=match.index+token.length;
-    }
-    node.append(document.createTextNode(text.slice(position)));return node;
+const $ = (id) => document.getElementById(id);
+const node = (tag, text, cls) => { const n = document.createElement(tag); if (text != null) n.textContent = String(text); if (cls) n.className = cls; return n; };
+const safeUrl = (value) => { try { const u = new URL(value); return ['http:', 'https:'].includes(u.protocol) && !u.username && !u.password ? u.href : null; } catch { return null; } };
+const sourceLink = (label, url) => { const href = safeUrl(url); if (!href) return node('span', label); const a = node('a', label); a.href = href; a.target = '_blank'; a.rel = 'noopener noreferrer'; return a; };
+const date = (value) => { if (!value) return 'Not yet'; const d = new Date(value); return Number.isNaN(d.getTime()) ? 'Unknown' : d.toLocaleString(undefined, {dateStyle:'medium', timeStyle:'short'}); };
+const badge = (text, cls) => node('span', text, 'badge ' + (cls || ''));
+const message = (target, text, error = false) => { target.textContent = text; target.classList.toggle('error', error); };
+const download = (name, contents, type) => { const url = URL.createObjectURL(new Blob([contents], {type})); const a = node('a'); a.href = url; a.download = name; document.body.append(a); a.click(); a.remove(); setTimeout(() => URL.revokeObjectURL(url), 1000); };
+const copy = async (text, button) => { const old = button.textContent; try { await navigator.clipboard.writeText(text); button.textContent = 'Copied'; } catch { button.textContent = 'Copy unavailable'; } setTimeout(() => { button.textContent = old; }, 2000); };
+const publicInput = (value) => { const href = safeUrl(value); if (!href) throw new Error('Enter a public HTTP or HTTPS URL without credentials.'); const u = new URL(href); if (u.hostname === 'localhost' || u.hostname.endsWith('.local') || /^(127\.|10\.|192\.168\.|169\.254\.|0\.|\[::1\])/.test(u.hostname)) throw new Error('Use a publicly accessible page.'); for (const key of u.searchParams.keys()) if (/^(access_?token|api_?key|auth|authorization|password|secret|signature|sig|token|x-amz-.+|x-goog-.+)$/i.test(key)) throw new Error('This looks like a credentialed or signed URL. Use a public page without secrets.'); return href; };
+async function api(path, options = {}) { const controller = new AbortController(); const forwardAbort = () => controller.abort(); if (options.signal?.aborted) controller.abort(); else options.signal?.addEventListener('abort',forwardAbort,{once:true}); const timer = setTimeout(() => controller.abort(),40000); try { const response = await fetch(path,{...options,signal:controller.signal}); let data; try { data = await response.json(); } catch (e) { if (e.name === 'AbortError') throw e; throw new Error('The service returned an unreadable response. Please try again.'); } if (!response.ok) { const retry = response.headers.get('Retry-After'); const detail = typeof data.error === 'string' ? data.error : 'Request failed (' + response.status + ').'; throw new Error(detail + (response.status === 429 ? ' Try again' + (retry ? ' in ' + retry + ' seconds.' : ' shortly.') : '')); } return data; } finally { clearTimeout(timer); options.signal?.removeEventListener('abort',forwardAbort); } }
+// Render only text and explicitly constructed safe elements. Retrieved HTML is never inserted.
+function inline(target, value) { const text = String(value || ''); const pattern = /\[([^\]\n]+)\]\((https?:\/\/[^\s)]+)\)|\*\*([^*\n]+)\*\*|\x60([^\x60\n]+)\x60|(https?:\/\/[^\s<>\x60]+)/g; let match; let end = 0; while ((match = pattern.exec(text))) { target.append(document.createTextNode(text.slice(end, match.index))); target.append(match[1] ? sourceLink(match[1], match[2]) : match[5] ? sourceLink(match[5],match[5]) : node(match[3] ? 'strong' : 'code', match[3] || match[4])); end = pattern.lastIndex; } target.append(document.createTextNode(text.slice(end))); }
+function markdown(target, value) {
+  const lines = String(value || '').replace(/\r\n?/g, '\n').split('\n'); let i = 0;
+  const cells = (line) => line.trim().replace(/^\|/, '').replace(/\|$/, '').split(/(?<!\\)\|/).map(v => v.trim().replace(/\\\|/g, '|'));
+  const tableRule = (line) => /^\s*\|?\s*:?-{3,}:?\s*(\|\s*:?-{3,}:?\s*)+\|?\s*$/.test(line || '');
+  while (i < lines.length) {
+    const line = lines[i];
+    if (!line.trim()) { i++; continue; }
+    if (/^\s*(\x60{3,}|~{3,})/.test(line)) { const fence = line.trim().slice(0,3); const code = []; i++; while (i < lines.length && !lines[i].trim().startsWith(fence)) code.push(lines[i++]); i++; const pre = node('pre'); pre.append(node('code', code.join('\n'))); target.append(pre); continue; }
+    if (line.includes('|') && tableRule(lines[i+1])) { const wrapper = node('div', null, 'table-scroll'); const table = node('table'); const head = node('thead'); const row = node('tr'); const headers = cells(line); headers.forEach(c => { const th = node('th'); th.scope = 'col'; inline(th,c); row.append(th); }); head.append(row); table.append(head); const body = node('tbody'); i+=2; while (i < lines.length && lines[i].includes('|') && lines[i].trim()) { const tr = node('tr'); const parts = cells(lines[i++]); headers.forEach((_, n) => { const td = node('td'); inline(td, parts[n] || ''); tr.append(td); }); body.append(tr); } table.append(body); wrapper.append(table); target.append(wrapper); continue; }
+    const heading = /^(#{1,6})\s+(.+)$/.exec(line); if (heading) { const h = node('h' + Math.min(4, heading[1].length + 1)); inline(h,heading[2]); target.append(h); i++; continue; }
+    if (/^\s*([-*_])(?:\s*\1){2,}\s*$/.test(line)) { target.append(node('hr')); i++; continue; }
+    const list = /^\s*(?:([-+*])|\d+[.)])\s+(.+)$/.exec(line); if (list) { const ordered = !list[1]; const ul = node(ordered ? 'ol' : 'ul'); while (i < lines.length) { const item = /^\s*(?:([-+*])|\d+[.)])\s+(.+)$/.exec(lines[i]); if (!item || (!item[1]) !== ordered) break; const li = node('li'); inline(li,item[2]); ul.append(li); i++; } target.append(ul); continue; }
+    if (/^>\s?/.test(line)) { const quotes = []; while (i < lines.length && /^>\s?/.test(lines[i])) quotes.push(lines[i++].replace(/^>\s?/, '')); const quote = node('blockquote'); inline(quote,quotes.join('\n')); target.append(quote); continue; }
+    const paragraph = [line]; i++; while (i < lines.length && lines[i].trim() && !/^(#{1,6}\s|\s*([-+*]|\d+[.)])\s|>|\s*\x60{3}|\s*~{3})/.test(lines[i]) && !tableRule(lines[i+1])) paragraph.push(lines[i++]); const p = node('p'); inline(p,paragraph.join('\n')); target.append(p);
   }
-  function markdown(text,parent){
-    let code=false,block='';
-    for(const line of String(text).split('\n')){
-      if(line.startsWith(String.fromCharCode(96,96,96))){if(code){parent.append(el('pre',block));block='';}code=!code;continue;}
-      if(code){block+=line+'\n';continue;}
-      const heading=line.match(/^(#{1,6})\s+(.+)/);
-      if(heading)parent.append(inline(heading[2],el(heading[1].length<2?'h2':heading[1].length<3?'h3':'h4','')));
-      else if(/^\s*[-*_]{3,}\s*$/.test(line))parent.append(el('hr',''));
-      else if(line.trim())parent.append(inline(line,el('p','')));
-    }
-    if(block)parent.append(el('pre',block));
-  }
-  function render(){
-    if(!last)return;output.replaceChildren();
-    if(view==='json'){output.append(el('pre',JSON.stringify(last,null,2)));return;}
-    if(last.error){output.append(el('p',last.error,'error'));return;}
-    const items=last.results||[last];
-    if(!items.length){output.append(el('h3','No matching passages yet.'),el('p','The cache only searches pages already indexed. Fetch a relevant URL, or use Research to discover sources.'));return;}
-    for(const item of items){
-      const article=el('article','');
-      if(item.url){try{const url=new URL(item.citation_url||item.url);if(['https:','http:'].includes(url.protocol)){const a=el('a',item.title||item.heading||item.url);a.href=url.href;a.target='_blank';a.rel='noopener noreferrer';article.append(a);}}catch{}}
-      if(item.markdown||item.text)markdown(item.markdown||item.text,article);
-      else article.append(el('p',item.snippet||'Readable content was unavailable for this source.'));
-      output.append(article);
-    }
-  }
-  $('view-readable').addEventListener('click',()=>{view='readable';$('view-readable').setAttribute('aria-pressed','true');$('view-json').setAttribute('aria-pressed','false');render();});
-  $('view-json').addEventListener('click',()=>{view='json';$('view-json').setAttribute('aria-pressed','true');$('view-readable').setAttribute('aria-pressed','false');render();});
-  $('copy-output').addEventListener('click',async()=>{try{await navigator.clipboard.writeText(view==='json'?JSON.stringify(last,null,2):last.markdown||JSON.stringify(last,null,2));$('copy-output').textContent='Copied';}catch{status.textContent='Copy unavailable; select the response text.';}});
-  $('cancel').addEventListener('click',()=>controller?.abort());
-  $('request-form').addEventListener('submit',async event=>{
-    event.preventDefault();controller?.abort();controller=new AbortController();const active=controller;
-    $('run').disabled=true;$('cancel').hidden=false;status.textContent='Retrieving sources…';output.setAttribute('aria-busy','true');$('evidence').hidden=true;
-    const started=performance.now();const requestMode=mode;
-    try{
-      const params=new URLSearchParams(requestMode==='fetch'?{url:input.value}:{q:input.value,count:'3'});
-      const response=await fetch('/'+requestMode+'?'+params,{signal:active.signal});
-      const data=await response.json();if(active!==controller)return;last=data;
-      const elapsed=performance.now()-started;status.textContent=(response.ok?'Completed in ':'Request failed · ')+(elapsed/1000).toFixed(2)+' s';
-      const evidence=$('evidence');evidence.replaceChildren();
-      const facts=[];
-      if(data.source)facts.push(data.source);if(data.search_source)facts.push(data.search_source);
-      if(data.completeness)facts.push(data.completeness);if(data.source_kind==='archive')facts.push('Historical snapshot');
-      if(typeof data.age_seconds==='number')facts.push('Retrieved '+(data.age_seconds<60?data.age_seconds+'s':Math.floor(data.age_seconds/60)+'m')+' ago');
-      if(typeof data.cached==='boolean')facts.push(data.cached?'Cache hit':'Fetched now');
-      if(data.results)facts.push(data.results.length+' results');
-      for(const fact of facts)evidence.append(el('span',fact,fact==='partial'?'partial':''));evidence.hidden=!facts.length;
-      $('copy-output').disabled=false;$('copy-output').textContent='Copy';render();
-    }catch(error){if(active!==controller)return;status.textContent=error.name==='AbortError'?'Request cancelled':'Request failed';output.replaceChildren(el('p',error.name==='AbortError'?'Cancelled. You can run another request.':'The request could not complete. Please try again.','error'));}
-    finally{if(active===controller){$('run').disabled=false;$('cancel').hidden=true;output.removeAttribute('aria-busy');}}
-  });
 }
-`;
+function sourceCard(item, open = false) {
+  const card = node('details', null, 'source-card'); card.open = open; const summary = node('summary'); const title = item.title || item.heading || item.url || 'Source'; summary.append(node('span', title, 'source-title')); let host = ''; try { host = new URL(item.url || item.citation_url).hostname; } catch {} summary.append(node('span', host, 'source-host'));
+  const meta = node('div', null, 'source-meta'); const quality = item.completeness || (item.text ? 'passage' : 'unknown'); meta.append(badge(quality, quality)); if (item.source_kind) meta.append(badge(item.source_kind)); if (item.stale) meta.append(badge('Older content · refreshing', 'stale')); if (item.retrieved_at) meta.append(node('span','Retrieved ' + date(item.retrieved_at))); if (item.checked_at) meta.append(node('span','Checked ' + date(item.checked_at))); if (item.validation === 'not_modified') meta.append(node('span','Origin reports unchanged')); summary.append(meta); if (!open) { const preview = String(item.text || item.snippet || item.markdown || '').replace(/[#*_\x60]/g,'').replace(/\s+/g,' ').trim(); if (preview) summary.append(node('span',preview.slice(0,200)+(preview.length>200 ? '…' : ''),'source-preview')); } card.append(summary);
+  const body = node('div', null, 'source-body rendered-markdown'); const link = sourceLink('Open original source', item.citation_url || item.url); body.append(link); if (item.source) body.append(node('p','Retrieved via ' + item.source, 'field-help')); if (quality === 'partial') body.append(node('p','This response is partial. Increase the response size or open the source for more context.', 'field-help')); const content = item.markdown || item.text || item.snippet || ''; if (content) markdown(body,content); else body.append(node('p','No readable text was retrieved from this source.', 'field-help')); card.append(body); return card;
+}
+document.querySelectorAll('.copy-command').forEach(button => button.addEventListener('click', () => copy(button.parentElement.querySelector('code').textContent, button)));
+if ($('request-form')) {
+  let mode = 'fetch', view = 'readable', result = null, controller = null, sequence = 0, completedRequest = null;
+  const input = $('request-input'), output = $('output');
+  const examples = {fetch: ['https://react.dev/reference/react/useState','https://docs.python.org/3/tutorial/controlflow.html'], ask: ['How does React useState update state?','How do Python for loops work?'], research: ['React useState updater function','Python control flow tutorial']};
+  const buttons = ['copy-output','download-markdown','download-json'];
+  const clear = (text) => { result = null; completedRequest = null; buttons.forEach(id => $(id).disabled = true); $('evidence').replaceChildren(); $('evidence').hidden = true; output.replaceChildren(node('p',text,'quiet')); };
+  const cancel = () => { sequence++; if (controller) controller.abort(); controller = null; $('run').disabled = false; $('cancel').hidden = true; output.removeAttribute('aria-busy'); };
+  const setMode = (next, preserve = false) => { cancel(); mode = next; document.querySelectorAll('[data-mode]').forEach(b => b.setAttribute('aria-pressed',String(b.dataset.mode === mode))); $('input-label').textContent = mode === 'fetch' ? 'Public page URL' : 'Your question or search query'; input.type = mode === 'fetch' ? 'url' : 'text'; input.maxLength = mode === 'fetch' ? 4000 : 500; if (!preserve) input.value = examples[mode][0]; $('fetch-options').hidden = mode !== 'fetch'; $('request-help').textContent = mode === 'fetch' ? 'Public pages only. Never submit credentials or signed URLs.' : mode === 'ask' ? 'Search indexed page text. An empty result means no matching cached passage.' : 'Search the web and retrieve up to three sources. Retrieval can take up to 25 seconds.'; clear('Run a request to inspect its source evidence.'); message($('request-status'),'Ready when you are'); };
+  const asMarkdown = () => { if (!result) return ''; const sources = Array.isArray(result.results) ? result.results : [result]; return sources.map(s => '# ' + (s.title || s.heading || s.url || 'Source') + '\n\nSource: ' + (s.citation_url || s.url || '') + '\nRetrieved: ' + (s.retrieved_at || 'Unknown') + '\nChecked: ' + (s.checked_at || 'Unknown') + '\nCompleteness: ' + (s.completeness || (s.text ? 'passage' : 'unknown')) + '\n\n' + (s.markdown || s.text || s.snippet || 'No readable content.')).join('\n\n---\n\n'); };
+  const render = () => { if (!result) return; output.replaceChildren(); if (view === 'json') { output.append(node('pre',JSON.stringify(result,null,2),'json-output')); return; } const items = Array.isArray(result.results) ? result.results : [result]; if (!items.length) { output.append(node('h3','No matching sources yet.'),node('p',completedRequest.mode === 'ask' ? 'Try fewer terms, fetch a relevant page to add it to the cache, or switch to Research to search the web.' : 'Try a more specific query or fetch a known source URL.','quiet')); return; } items.forEach((item, index) => output.append(sourceCard(item, items.length === 1 && index === 0))); };
+  document.querySelectorAll('[data-mode]').forEach(b => b.addEventListener('click',() => setMode(b.dataset.mode)));
+  document.querySelectorAll('[data-example]').forEach(b => b.addEventListener('click',() => { input.value = examples[mode][b.dataset.example === 'react' ? 0 : 1]; input.dispatchEvent(new Event('input')); input.focus(); }));
+  input.addEventListener('input',() => { if (result || controller) { cancel(); clear('Input changed. Run this request to see a new result.'); message($('request-status'),'Ready to run the new request'); } });
+  ['response-budget','allow-stale'].forEach(id => $(id).addEventListener('change',() => { cancel(); clear('Options changed. Run this request to see a new result.'); message($('request-status'),'Ready to run the new request'); }));
+  ['readable','json'].forEach(name => $('view-' + name).addEventListener('click',() => { view = name; ['readable','json'].forEach(v => $('view-'+v).setAttribute('aria-pressed',String(v === view))); render(); }));
+  $('copy-output').addEventListener('click',() => copy(view === 'json' ? JSON.stringify(result,null,2) : asMarkdown(),$('copy-output')));
+  $('download-markdown').addEventListener('click',() => { if (result) download('agentsweb-sources.md',asMarkdown(),'text/markdown'); });
+  $('download-json').addEventListener('click',() => { if (result) download('agentsweb-response.json',JSON.stringify(result,null,2),'application/json'); });
+  $('share-request').addEventListener('click',() => { try { const query = mode === 'fetch' ? publicInput(input.value.trim()) : input.value.trim(); if (!query) throw new Error('Enter a page or query first.'); const url = new URL('/',location.origin); url.searchParams.set('mode',mode); url.searchParams.set('q',query); url.hash = 'playground'; copy(url.href,$('share-request')); } catch (e) { message($('request-status'),e.message,true); } });
+  $('cancel').addEventListener('click',() => { cancel(); clear('The request was canceled. You can run it again.'); message($('request-status'),'Request canceled'); });
+  $('request-form').addEventListener('submit',async event => { event.preventDefault(); cancel(); const current = ++sequence; const requestMode = mode; const query = input.value.trim(); clear('Retrieving source content…'); const path = new URL('/' + mode,location.origin); try { path.searchParams.set(mode === 'fetch' ? 'url' : 'q',mode === 'fetch' ? publicInput(query) : query); if (mode === 'fetch') { if ($('response-budget').value) path.searchParams.set('max_tokens',$('response-budget').value); if ($('allow-stale').checked) path.searchParams.set('allow_stale','true'); } else path.searchParams.set('count','3'); } catch (e) { message($('request-status'),e.message,true); clear('Check the input above and try again.'); return; } controller = new AbortController(); const timer = setTimeout(() => controller && current === sequence && controller.abort(),35000); $('run').disabled = true; $('cancel').hidden = false; output.setAttribute('aria-busy','true'); message($('request-status'),'Working…'); const start = performance.now(); try { const data = await api(path.pathname+path.search,{signal:controller.signal}); if (current !== sequence) return; result = data; completedRequest = {mode:requestMode,query}; buttons.forEach(id => $(id).disabled = false); $('evidence').hidden = false; const count = Array.isArray(data.results) ? data.results.length : 1; $('evidence').append(badge(count + (count === 1 ? ' source' : ' sources')),node('span',((performance.now()-start)/1000).toFixed(1)+'s')); if (data.search_source) $('evidence').append(node('span','Search: '+data.search_source)); message($('request-status'),count ? 'Request complete' : 'No matching sources'); render(); } catch (e) { if (current !== sequence) return; clear('No result is available for this request.'); message($('request-status'),e.name === 'AbortError' ? 'The request timed out. Please try again.' : e.message,true); } finally { clearTimeout(timer); if (current === sequence) { controller = null; $('run').disabled = false; $('cancel').hidden = true; output.removeAttribute('aria-busy'); } } });
+  const params = new URLSearchParams(location.search); if (['fetch','ask','research'].includes(params.get('mode')) && params.has('q')) { setMode(params.get('mode')); input.value = params.get('q').slice(0,mode === 'fetch' ? 4000 : 500); message($('request-status'),'Shared request loaded. Review it, then run.'); }
+}
+if ($('client-select')) {
+  const json = JSON.stringify({mcpServers:{intercept:{command:'npx',args:['-y','intercept-mcp']}}},null,2);
+  const clients = {
+    codex: {config:'codex mcp add intercept -- npx -y intercept-mcp', instructions:'Run this in your terminal to register the local server.', next:'Start a new Codex session, then check that Intercept appears in /mcp.', docs:'https://developers.openai.com/codex/mcp'},
+    claude: {config:'claude mcp add --transport stdio --scope user intercept -- npx -y intercept-mcp', instructions:'Run this command to add Intercept to Claude Code for your user account.', next:'Start Claude Code and use /mcp to check the server connection and available tools.', docs:'https://code.claude.com/docs/en/mcp'},
+    cursor: {config:json, instructions:'Add this entry to .cursor/mcp.json in your project. Merge the intercept entry into any existing mcpServers object.', next:'Open your client’s MCP settings and enable Intercept. Approve tool access when prompted.', docs:'https://cursor.com/docs/context/mcp'},
+    other: {config:json, instructions:'Add a local stdio MCP server with command npx and arguments -y, intercept-mcp. Clients using mcpServers JSON can use this configuration.', next:'Save your client configuration, restart the client if needed, then check its MCP tools list.', docs:'https://github.com/bighippoman/intercept-mcp'}
+  };
+  const select = $('client-select'); select.addEventListener('change',() => { const c = clients[select.value]; $('client-config').textContent = c.config; $('client-instructions').textContent = c.instructions; $('client-next').textContent = c.next; $('client-docs').href = c.docs; $('copy-config').textContent = ['cursor','other'].includes(select.value) ? 'Copy configuration' : 'Copy setup command'; });
+  $('copy-config').addEventListener('click',() => copy(clients[select.value].config,$('copy-config')));
+  $('test-public-api').addEventListener('click',async () => { const button = $('test-public-api'); button.disabled = true; message($('connection-status'),'Fetching a small public page…'); const controller = new AbortController(); const timer = setTimeout(() => controller.abort(),30000); try { const data = await api('/fetch?url=https%3A%2F%2Fexample.com&max_tokens=200',{signal:controller.signal}); if (!data.markdown) throw new Error('The API responded without readable content.'); message($('connection-status'),'Public API responded with readable content. Retrieved '+date(data.retrieved_at)+'. Your local MCP connection still needs the doctor and client checks.'); } catch (e) { message($('connection-status'),e.name === 'AbortError' ? 'The public API check timed out. Try again.' : e.message,true); } finally { clearTimeout(timer); button.disabled = false; } });
+}
+` + watchScript + statusScript + '\n})();';

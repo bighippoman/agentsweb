@@ -13,14 +13,20 @@ import {
   remove,
   evidence,
   legacyIdentity,
+  touchDocument,
+  scheduleRefresh,
+  refreshFailed,
 } from "./store.js";
 import { fetchDocument, providerStatus } from "./retrieval.js";
 import { webSearch } from "./search.js";
 import { sitePage, siteScript, siteStyle } from "./site.js";
+import { collectionRoute } from "./collections.js";
+import { metric, metricRoute, serviceStatus } from "./metrics.js";
+import { watchFailure } from "./watch.js";
 
 const headers = {
   "Access-Control-Allow-Origin": "*",
-  "Access-Control-Allow-Methods": "GET, HEAD, PUT, POST, OPTIONS",
+  "Access-Control-Allow-Methods": "GET, HEAD, PUT, POST, DELETE, OPTIONS",
   "Access-Control-Allow-Headers": "Content-Type, Authorization, If-None-Match",
   "X-Content-Type-Options": "nosniff",
   "Referrer-Policy": "no-referrer",
@@ -119,7 +125,9 @@ function documentResponse(
       completeness: truncated || section ? "partial" : doc.completeness,
       cached,
       fresh: !cached,
-      stale: Date.now() - doc.retrieved_at > 3600_000,
+      stale:
+        Date.now() - (doc.checked_at ?? doc.retrieved_at) >
+        finite(params.get("max_age"), 3600, 0, 2592000) * 1000,
     },
     200,
     { ETag: etag },
@@ -152,7 +160,7 @@ async function stats(env: Env) {
     rejected: values.rejected ?? 0,
     counters_since: "2026-11-02",
     search: "D1 FTS5",
-    version: "2.0.0",
+    version: "2.1.0",
   };
 }
 
@@ -167,9 +175,10 @@ async function handle(
     method = request.method,
     path = u.pathname;
   if (method === "OPTIONS") return new Response(null, { status: 204, headers });
-  if (!["GET", "HEAD", "POST", "PUT"].includes(method))
+  if (!["GET", "HEAD", "POST", "PUT", "DELETE"].includes(method))
     return json({ error: "method not allowed" }, 405);
-  if (method === "HEAD") return new Response(null, { status: 200, headers });
+  if (method === "HEAD" && path !== "/health")
+    return new Response(null, { status: 200, headers });
   if (path === "/assets/site.css")
     return new Response(siteStyle, {
       headers: {
@@ -216,16 +225,22 @@ async function handle(
       { headers: { ...headers, "Content-Type": "application/xml" } },
     );
   if (path === "/stats") return json(await stats(env));
-  if (path === "/health")
-    return json({
-      status: "ok",
-      version: "2.0.0",
-      providers: providerStatus(),
-    });
+  if (path === "/health" || path === "/status-data") {
+    const status = await serviceStatus(env, providerStatus());
+    if (method === "HEAD")
+      return new Response(null, {
+        status: status.status === "ok" ? 200 : 503,
+        headers,
+      });
+    return json(
+      status,
+      path === "/health" && status.status !== "ok" ? 503 : 200,
+    );
+  }
   const isAdmin = await admin(request, env),
     ip = request.headers.get("CF-Connecting-IP") ?? "unknown";
   const action =
-    method === "PUT" || method === "POST"
+    method === "PUT" || method === "POST" || method === "DELETE"
       ? "write"
       : path === "/fetch" || path === "/research"
         ? "fetch"
@@ -236,6 +251,10 @@ async function handle(
       429,
       { "Retry-After": "60" },
     );
+  if (path === "/collections" || path.startsWith("/collections/")) {
+    const collectionResponse = await collectionRoute(request, env, json, body);
+    if (collectionResponse) return collectionResponse;
+  }
   const target = p.get("url");
   if (target) {
     const reason = publicUrl(target);
@@ -250,6 +269,7 @@ async function handle(
   ) {
     const doc = await readDocument(env, target);
     if (!doc) {
+      ctx.waitUntil(metric(env, "miss", "CACHE", 200));
       if (path === "/") ctx.waitUntil(queueRefresh(env, target));
       return json(
         {
@@ -260,17 +280,33 @@ async function handle(
       );
     }
     const maxAge = finite(p.get("max_age"), 3600, 0, 2592000);
-    if ((Date.now() - doc.retrieved_at) / 1000 > maxAge) {
+    ctx.waitUntil(touchDocument(env, target));
+    if (
+      maxAge === 0 ||
+      (Date.now() - (doc.checked_at ?? doc.retrieved_at)) / 1000 > maxAge
+    ) {
       ctx.waitUntil(queueRefresh(env, target));
-      return json(
-        {
-          status: "stale",
-          age_seconds: evidence(doc).age_seconds,
-          revalidation: "queued",
-        },
-        404,
-      );
+      if (p.get("allow_stale") !== "true" || maxAge === 0 || path !== "/") {
+        ctx.waitUntil(metric(env, "miss", "CACHE", 200));
+        return json(
+          {
+            status: "stale",
+            age_seconds: evidence(doc).age_seconds,
+            revalidation: "queued",
+          },
+          404,
+        );
+      }
+      const response = documentResponse(doc, p, request);
+      if (response.status === 200) {
+        const data = await response.json<any>();
+        return json({ ...data, stale: true, revalidation: "queued" }, 200, {
+          Warning: '110 - "Response is stale"',
+        });
+      }
+      return response;
     }
+    ctx.waitUntil(metric(env, "hit", "CACHE", 200));
     ctx.waitUntil(count(env, "hits"));
     if (path === "/raw")
       return new Response(doc.markdown, {
@@ -281,6 +317,9 @@ async function handle(
           "X-Source": doc.source,
           "X-Source-Kind": doc.source_kind,
           "X-Retrieved-At": new Date(doc.retrieved_at).toISOString(),
+          "X-Checked-At": new Date(
+            doc.checked_at ?? doc.retrieved_at,
+          ).toISOString(),
           "X-Completeness": doc.completeness,
         },
       });
@@ -308,6 +347,30 @@ async function handle(
     return documentResponse(doc, p, request);
   }
   if (method === "GET" && path === "/fetch" && target) {
+    if (
+      p.get("allow_stale") === "true" &&
+      p.get("refresh") !== "true" &&
+      finite(p.get("max_age"), 3600, 0, 2592000) > 0
+    ) {
+      const cached = await readDocument(env, target);
+      if (
+        cached &&
+        (Date.now() - (cached.checked_at ?? cached.retrieved_at)) / 1000 >
+          finite(p.get("max_age"), 3600, 0, 2592000)
+      ) {
+        ctx.waitUntil(queueRefresh(env, target));
+        ctx.waitUntil(touchDocument(env, target));
+        ctx.waitUntil(metric(env, "stale", "CACHE", 200));
+        const response = documentResponse(cached, p, request);
+        if (response.status === 200) {
+          const data = await response.json<any>();
+          return json({ ...data, stale: true, revalidation: "queued" }, 200, {
+            Warning: '110 - "Response is stale"',
+          });
+        }
+        return response;
+      }
+    }
     const result = await fetchDocument(env, target, {
       maxAge:
         p.get("refresh") === "true"
@@ -343,7 +406,8 @@ async function handle(
         const doc = await readDocument(env, url);
         if (
           doc &&
-          (maxAge === 0 || (Date.now() - doc.retrieved_at) / 1000 > maxAge)
+          (maxAge === 0 ||
+            (Date.now() - (doc.checked_at ?? doc.retrieved_at)) / 1000 > maxAge)
         ) {
           ctx.waitUntil(queueRefresh(env, url));
           return [
@@ -381,6 +445,8 @@ async function handle(
     if (path === "/ask" || path === "/context") {
       const results = await search(env, query, limit);
       ctx.waitUntil(count(env, "searches"));
+      if (!results.length)
+        ctx.waitUntil(metric(env, "empty_search", "OUTCOME", 200));
       const sources = [...new Set(results.map((r) => r.url))];
       return json({
         query,
@@ -419,6 +485,8 @@ async function handle(
       return json({ query, results, total: results.length });
     }
     const found = await webSearch(env, query, limit, request.signal);
+    if (!found.results.length)
+      ctx.waitUntil(metric(env, "empty_search", "OUTCOME", 200));
     if (path === "/web")
       return json({ query, ...found, timing_ms: Date.now() - started });
     const results = await Promise.all(
@@ -482,6 +550,7 @@ async function handle(
       status: matches ? "confirmed" : "mismatch",
       trust_level: doc.verified_at ? 2 : 1,
       retrieved_at: new Date(doc.retrieved_at).toISOString(),
+      checked_at: new Date(doc.checked_at ?? doc.retrieved_at).toISOString(),
       revalidation: matches ? "not needed" : "queued",
     });
   }
@@ -549,55 +618,102 @@ export default {
     env: Env,
     ctx: ExecutionContext,
   ): Promise<Response> {
+    const started = Date.now();
+    let response: Response;
     try {
-      return await handle(request, env, ctx);
+      response = await handle(request, env, ctx);
     } catch (error) {
-      console.error(
-        "request failed",
-        error instanceof Error ? error.message : "unknown",
+      const invalid =
+        error instanceof SyntaxError ||
+        (error instanceof Error &&
+          /body (required|too large)/.test(error.message));
+      if (!invalid)
+        console.error(
+          "request failed",
+          error instanceof Error ? error.message : "unknown",
+        );
+      response = json(
+        {
+          error: invalid
+            ? "valid JSON request body required"
+            : "request could not be completed",
+        },
+        invalid ? 400 : 500,
       );
-      return json({ error: "request could not be completed" }, 500);
     }
+    ctx.waitUntil(
+      metric(
+        env,
+        metricRoute(new URL(request.url).pathname),
+        request.method,
+        response.status,
+        Date.now() - started,
+      ).catch(() => {}),
+    );
+    return response;
   },
   async queue(batch: MessageBatch<{ url: string }>, env: Env): Promise<void> {
     for (const message of batch.messages) {
+      if (
+        typeof message.body?.url !== "string" ||
+        publicUrl(message.body.url)
+      ) {
+        message.ack();
+        continue;
+      }
+      const url = normalizeUrl(message.body.url);
+      const attemptedAt = Date.now();
       try {
-        const url = message.body.url;
-        if (publicUrl(url) || (await removal(env, url))) {
+        const removed = publicUrl(url) || (await removal(env, url));
+        if (removed) {
+          await watchFailure(env, url, removed, attemptedAt);
+          await env.DB.prepare(
+            "UPDATE jobs SET status='failed',updated_at=?,last_error=? WHERE url=?",
+          )
+            .bind(Date.now(), removed, url)
+            .run();
           message.ack();
-          await env.DB.prepare("DELETE FROM jobs WHERE url=?").bind(url).run();
           continue;
         }
-        const result = await fetchDocument(env, url, { maxAge: 0 });
+        const result = await fetchDocument(env, url, {
+          maxAge: 0,
+          recordAccess: false,
+        });
         if (!result) throw new Error("origin unavailable");
-        await env.DB.prepare("DELETE FROM jobs WHERE url=?")
-          .bind(normalizeUrl(url))
+        await env.DB.prepare(
+          "UPDATE jobs SET status='complete',updated_at=?,last_error=NULL WHERE url=?",
+        )
+          .bind(Date.now(), url)
           .run();
         message.ack();
       } catch {
-        await count(env, "revalidation_failures");
-        message.retry({ delaySeconds: 120 });
+        const terminal = message.attempts >= 4;
+        await refreshFailed(env, url, terminal, attemptedAt);
+        if (terminal) message.ack();
+        else message.retry({ delaySeconds: 120 });
       }
     }
   },
   async scheduled(_event: ScheduledEvent, env: Env): Promise<void> {
-    const rows = await env.DB.prepare(
-      "SELECT url FROM documents WHERE retrieved_at<? ORDER BY COALESCE(last_refresh_attempt,retrieved_at) LIMIT 20",
-    )
-      .bind(Date.now() - 3600_000)
-      .all<{ url: string }>();
-    await Promise.all(rows.results.map((r) => queueRefresh(env, r.url)));
+    await scheduleRefresh(env);
     await env.DB.batch([
       env.DB.prepare("DELETE FROM limits WHERE expires_at<?").bind(Date.now()),
-      env.DB.prepare("DELETE FROM jobs WHERE queued_at<?").bind(
-        Date.now() - 86400_000,
+      env.DB.prepare(
+        "DELETE FROM jobs WHERE status IN ('complete','failed') AND COALESCE(updated_at,queued_at)<?",
+      ).bind(Date.now() - 7 * 86400_000),
+      env.DB.prepare("DELETE FROM route_metrics WHERE hour<?").bind(
+        Math.floor(Date.now() / 3600_000) - 24 * 30,
+      ),
+      env.DB.prepare("DELETE FROM collection_changes WHERE changed_at<?").bind(
+        Date.now() - 30 * 86400_000,
       ),
       env.DB.prepare(
         "DELETE FROM chunks WHERE url IN (SELECT url FROM documents WHERE expires_at<?)",
       ).bind(Date.now()),
-      env.DB.prepare("DELETE FROM versions WHERE retrieved_at<?").bind(
-        Date.now() - 30 * 86400_000,
-      ),
+      env.DB.prepare(
+        `DELETE FROM versions WHERE retrieved_at<? AND NOT EXISTS
+        (SELECT 1 FROM documents d WHERE d.url=versions.url AND d.content_hash=versions.content_hash AND d.expires_at>?)`,
+      ).bind(Date.now() - 30 * 86400_000, Date.now()),
       env.DB.prepare(
         "DELETE FROM chunks WHERE NOT EXISTS (SELECT 1 FROM versions v WHERE v.url=chunks.url AND v.content_hash=chunks.content_hash)",
       ),
