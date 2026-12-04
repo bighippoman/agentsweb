@@ -98,12 +98,6 @@ export async function serviceStatus(env: Env, providers: unknown) {
         snapshot.backlogBytes < 0
       )
         throw new Error("Invalid queue metrics");
-      if (
-        snapshot.backlogCount > 0 &&
-        (!Number.isFinite(Number(snapshot.oldestMessageTimestamp)) ||
-          Number(snapshot.oldestMessageTimestamp) <= 0)
-      )
-        throw new Error("Queue timestamp unavailable");
       queueMetrics = snapshot;
     }),
   ]);
@@ -184,41 +178,52 @@ export async function serviceStatus(env: Env, providers: unknown) {
       d1.error = "Service metadata could not be read";
     }
   }
-  const oldestMessageAge =
-    queueMetrics?.backlogCount && queueMetrics.oldestMessageTimestamp
-      ? Math.max(
-          0,
-          Math.floor(
-            (Date.now() - Number(queueMetrics.oldestMessageTimestamp)) / 1000,
-          ),
-        )
-      : 0;
+  // A nonempty queue can briefly omit its oldest timestamp. That is unknown
+  // age, not a failed probe or evidence of an overdue message.
+  const oldestTimestamp = Number(queueMetrics?.oldestMessageTimestamp);
+  const oldestMessageAge = !queueMetrics
+    ? null
+    : queueMetrics.backlogCount === 0
+      ? 0
+      : Number.isFinite(oldestTimestamp) && oldestTimestamp > 0
+        ? Math.max(0, Math.floor((Date.now() - oldestTimestamp) / 1000))
+        : null;
+  const warnings = [
+    ...(queueMetrics &&
+    queueMetrics.backlogCount > 0 &&
+    oldestMessageAge === null
+      ? ["Queue backlog age is temporarily unavailable"]
+      : []),
+    ...(metrics.recovery_jobs > 0
+      ? [
+          "Expired verification records await bounded recovery; these are not confirmed queued messages",
+        ]
+      : []),
+  ];
   const queue = {
     ...queueProbe,
     probe_ok: queueProbe.ok,
     ok:
       d1.ok &&
       queueProbe.ok &&
-      oldestMessageAge < 1800 &&
+      (oldestMessageAge === null || oldestMessageAge < 1800) &&
       metrics.oldest_job_age_seconds < 1800,
     backlog_count: queueMetrics?.backlogCount ?? null,
     backlog_bytes: queueMetrics?.backlogBytes ?? null,
-    oldest_message_age_seconds: queueMetrics ? oldestMessageAge : null,
+    oldest_message_age_seconds: oldestMessageAge,
     recovery_pending: metrics.recovery_jobs,
     reason: !queueProbe.ok
       ? "queue metrics unavailable"
-      : metrics.oldest_job_age_seconds >= 1800 || oldestMessageAge >= 1800
+      : metrics.oldest_job_age_seconds >= 1800 ||
+          (oldestMessageAge !== null && oldestMessageAge >= 1800)
         ? "verification jobs overdue"
         : null,
-    warning:
-      metrics.recovery_jobs > 0
-        ? "Expired verification records await bounded recovery; these are not confirmed queued messages"
-        : null,
+    warning: warnings.length ? warnings.join(". ") : null,
     observed_via: "Cloudflare Queue.metrics() and durable verification records",
   };
   return {
     status: d1.ok && kv.ok && queue.ok ? "ok" : "degraded",
-    version: "2.1.0",
+    version: "2.1.1",
     checked_at: new Date().toISOString(),
     dependencies: { d1, kv, queue },
     metrics,
