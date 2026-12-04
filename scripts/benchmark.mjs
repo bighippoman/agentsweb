@@ -10,23 +10,24 @@ const fixtures = [
   { name: 'Python control flow', url: 'https://docs.python.org/3/tutorial/controlflow.html', query: 'How do Python for loops work?', term: 'for' },
   { name: 'MDN Array.map', url: 'https://developer.mozilla.org/en-US/docs/Web/JavaScript/Reference/Global_Objects/Array/map', query: 'How does Array map work?', term: 'map' },
 ];
-async function request(path, params = {}) {
+async function request(path, params = {}, inspectStatus = false) {
   const url = new URL(path, base);
   Object.entries(params).forEach(([key, value]) => url.searchParams.set(key, String(value)));
   const response = await fetch(url, { signal: AbortSignal.timeout(40000), headers: { Accept: 'application/json' } });
-  if (!response.ok) throw new Error(`HTTP ${response.status}`);
-  return response.json();
+  if (!response.ok && !inspectStatus) throw Object.assign(new Error(`HTTP ${response.status}`), { http_status: response.status });
+  const data = await response.json();
+  return inspectStatus ? { http_status: response.status, data } : data;
 }
 async function check(name, run) {
   const start = Date.now();
   try {
     const assertions = await run();
     checks.push({ name, status: Object.values(assertions).every(Boolean) ? 'pass' : 'fail', latency_ms: Date.now() - start, assertions });
-  } catch { checks.push({ name, status: 'unavailable', latency_ms: Date.now() - start, reason: 'Public API request failed or exceeded its deadline' }); }
+  } catch (error) { checks.push({ name, status: 'unavailable', latency_ms: Date.now() - start, ...(error.http_status ? { http_status: error.http_status } : {}), reason: 'Public API request failed or exceeded its deadline' }); }
 }
 await check('Real dependency health', async () => {
-  const data = await request('/health');
-  return { healthy: data.status === 'ok', d1: data.dependencies?.d1?.ok === true, kv: data.dependencies?.kv?.ok === true };
+  const { http_status, data } = await request('/health', {}, true);
+  return { httpOk: http_status === 200, healthy: data.status === 'ok', d1: data.dependencies?.d1?.ok === true, kv: data.dependencies?.kv?.ok === true, queue: data.dependencies?.queue?.ok === true };
 });
 for (const fixture of fixtures) {
   await check(`${fixture.name}: retrieval`, async () => {

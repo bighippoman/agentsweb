@@ -196,6 +196,56 @@ it("reports a failed real queue probe even if D1 and KV are available", async ()
   expect(status.status).toBe("degraded");
 });
 
+it("keeps a valid nonempty queue probe healthy when oldest-message age is unknown", async () => {
+  for (const oldestMessageTimestamp of [
+    undefined,
+    0,
+    new Date(0),
+    new Date(NaN),
+  ]) {
+    const unknownAge = {
+      ...bindings,
+      REVALIDATE: {
+        ...bindings.REVALIDATE,
+        metrics: async () => ({
+          backlogCount: 1,
+          backlogBytes: 100,
+          oldestMessageTimestamp,
+        }),
+      },
+    } as unknown as Env;
+    const status = await serviceStatus(unknownAge, {});
+    expect(status.status).toBe("ok");
+    expect(status.dependencies.queue.probe_ok).toBe(true);
+    expect(status.dependencies.queue.backlog_count).toBe(1);
+    expect(status.dependencies.queue.oldest_message_age_seconds).toBeNull();
+    expect(status.dependencies.queue.warning).toContain(
+      "age is temporarily unavailable",
+    );
+  }
+});
+
+it("still degrades for overdue current work when actual queue age is unknown", async () => {
+  const old = Date.now() - 1900_000;
+  await env.DB.prepare(
+    "INSERT INTO jobs(url,queued_at,updated_at,first_queued_at,status) VALUES(?,?,?,?,'pending')",
+  )
+    .bind("https://overdue-unknown-age.example.org/guide", old, old, old)
+    .run();
+  const unknownAge = {
+    ...bindings,
+    REVALIDATE: {
+      ...bindings.REVALIDATE,
+      metrics: async () => ({ backlogCount: 1, backlogBytes: 100 }),
+    },
+  } as Env;
+  const status = await serviceStatus(unknownAge, {});
+  expect(status.dependencies.queue.probe_ok).toBe(true);
+  expect(status.dependencies.queue.oldest_message_age_seconds).toBeNull();
+  expect(status.status).toBe("degraded");
+  expect(status.dependencies.queue.reason).toBe("verification jobs overdue");
+});
+
 it("cancels recovery for owner-removed URLs without leaving permanent pending records", async () => {
   const url = "https://removed-recovery.example.org/guide";
   await env.DB.prepare(

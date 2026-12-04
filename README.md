@@ -15,6 +15,8 @@ Ask natural questions against the public cache and receive compact passages with
 
 Watched collections keep track of public pages, establish an initial snapshot, and record added and removed text on later checks. Briefings cite those actual changes and snapshots; they are deterministic summaries of retrieved material. Dependency health and recorded metrics are visible on the status page.
 
+Patch 2.1.1 reports an unavailable queue backlog age as unknown with a warning. Known overdue work and failed dependency probes still degrade health. Benchmark reports identify which dependency failed, including the queue.
+
 ## Develop and verify
 
 Use Node.js 22.18 or newer (CI uses 24).
