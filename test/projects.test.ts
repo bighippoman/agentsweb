@@ -557,12 +557,32 @@ describe("private research workspace", () => {
     const links = relevantSourceLinks(
       "[Workflows](https://nimbus.example.org/docs/workflows)\n[Claim deployments](https://nimbus.example.org/docs/deployments/claim-deployments)\n[Deployments](https://nimbus.example.org/docs/deployments)\n[Pricing](https://nimbus.example.org/docs/pricing)\n[Limits](https://nimbus.example.org/docs/limits)",
       "https://nimbus.example.org/docs",
-      [{ id: "deployment", name: "Deployment workflow", description: "How to deploy a web app" }, { id: "price", name: "Pricing", description: "" }, { id: "limits", name: "Runtime limits", description: "" }],
+      [
+        {
+          id: "deployment",
+          name: "Deployment workflow",
+          description: "How to deploy a web app",
+        },
+        { id: "price", name: "Pricing", description: "" },
+        { id: "limits", name: "Runtime limits", description: "" },
+      ],
       { id: "nimbus", name: "Nimbus" },
     );
     expect(links).not.toContain("https://nimbus.example.org/docs/workflows");
-    expect(links.indexOf("https://nimbus.example.org/docs/deployments")).toBeLessThan(links.indexOf("https://nimbus.example.org/docs/deployments/claim-deployments"));
-    expect(links.slice(0, 3)).toEqual(expect.arrayContaining(["https://nimbus.example.org/docs/deployments", "https://nimbus.example.org/docs/pricing", "https://nimbus.example.org/docs/limits"]));
+    expect(
+      links.indexOf("https://nimbus.example.org/docs/deployments"),
+    ).toBeLessThan(
+      links.indexOf(
+        "https://nimbus.example.org/docs/deployments/claim-deployments",
+      ),
+    );
+    expect(links.slice(0, 3)).toEqual(
+      expect.arrayContaining([
+        "https://nimbus.example.org/docs/deployments",
+        "https://nimbus.example.org/docs/pricing",
+        "https://nimbus.example.org/docs/limits",
+      ]),
+    );
   });
   it("produces useful no-model findings backed by immutable exact evidence", async () => {
     const project = await create();
@@ -1016,6 +1036,119 @@ describe("private research workspace", () => {
       );
       expect(original.slice(evidence.start, evidence.end)).toBe(evidence.quote);
       expect(evidence.quote.endsWith(".")).toBe(true);
+    }
+  });
+  it("accepts an MDN-style return-value paraphrase using its verified source heading", async () => {
+    const base =
+      "https://developer.mozilla.org/en-US/docs/Web/JavaScript/Reference/Global_Objects/Array/";
+    const quotes = {
+      map: "A new array with each element being the result of the callback function.",
+      filter:
+        "A shallow copy of the given array containing just the elements that pass the test.",
+    };
+    const summaries = {
+      map: "A new array containing the callback results.",
+      filter: "A shallow copy containing the elements that pass the test.",
+    };
+    const body = (method: "map" | "filter") =>
+      `# Array.prototype.${method}()\n\n## Return value\n\n${quotes[method]}\n\n## Description\n\nThe callback is called for each assigned array index. This method creates a separate array and leaves the original array available to the caller. Empty slots are skipped when invoking the callback function.\n`;
+    vi.mocked(fetch).mockImplementation(async (input) =>
+      String(input).endsWith("/robots.txt")
+        ? new Response("User-agent: *\nAllow: /")
+        : new Response(
+            body(String(input).endsWith("/filter") ? "filter" : "map"),
+            { headers: { "Content-Type": "text/markdown" } },
+          ),
+    );
+    const ai = {
+      ...bindings,
+      AI: {
+        run: async (_model: string, input: any) => {
+          const data = JSON.parse(input.messages[1].content);
+          const method = data.entity === "Array.map" ? "map" : "filter";
+          const candidate = data.candidates.find(
+            (c: any) => c.criterion_id === data.criteria[0].id,
+          );
+          return {
+            response: {
+              findings: [
+                {
+                  criterion_id: data.criteria[0].id,
+                  value: summaries[method],
+                  quotes: [
+                    {
+                      candidate_id: candidate.candidate_id,
+                      quote: quotes[method],
+                    },
+                  ],
+                },
+              ],
+            },
+            usage: { prompt_tokens: 180, completion_tokens: 80 },
+          };
+        },
+      },
+    } as Env;
+    const created = await (
+      await request(
+        "/projects",
+        "POST",
+        {
+          question: "Compare Array.map and Array.filter return values",
+          budget: { max_sources: 4, max_seconds: 180, max_ai_tokens: 16000 },
+        },
+        undefined,
+        ai,
+      )
+    ).json<any>();
+    const project = { id: created.project.id, token: created.token };
+    expect(
+      (
+        await request(
+          `/projects/${project.id}/plan`,
+          "PUT",
+          {
+            entities: [
+              { name: "Array.map", url: base + "map" },
+              { name: "Array.filter", url: base + "filter" },
+            ],
+            criteria: [
+              {
+                name: "Return value",
+                description: "What does the method produce?",
+              },
+            ],
+          },
+          project.token,
+          ai,
+        )
+      ).status,
+    ).toBe(200);
+    const result = await run(project, { force_refresh: true }, ai);
+    expect(result.run.status).toBe("completed");
+    expect(result.cells.map((c: any) => c.value).sort()).toEqual(
+      Object.values(summaries).sort(),
+    );
+    for (const cell of result.cells) {
+      expect(cell.method).toBe("model");
+      expect(cell.status).toBe("inference");
+      expect(cell.evidence_ids).toHaveLength(1);
+      const evidence = await (
+        await request(
+          `/projects/${project.id}/evidence/${cell.evidence_ids[0]}`,
+          "GET",
+          undefined,
+          project.token,
+          ai,
+        )
+      ).json<any>();
+      const method = evidence.url.endsWith("/filter") ? "filter" : "map";
+      expect(evidence.available).toBe(true);
+      expect(evidence.quote).toBe(quotes[method]);
+      expect(body(method).slice(evidence.start, evidence.end)).toBe(
+        evidence.quote,
+      );
+      expect(evidence.section).toContain("Return value");
     }
   });
   it("rejects model values and quoted subsets that do not answer the criterion", async () => {

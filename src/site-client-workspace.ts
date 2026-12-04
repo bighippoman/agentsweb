@@ -155,7 +155,7 @@ if ($('research-workspace')) {
   $('project-memory-form').addEventListener('input',() => { memoryDirty = true; message($('project-memory-feedback'),'Unsaved changes'); });
   $('project-memory-form').addEventListener('submit',event => { event.preventDefault(); operation(async () => { await authorized('',{method:'PATCH',body:JSON.stringify({requirements:$('project-memory-requirements').value,notes:$('project-notes').value,...(Number.isInteger(project.revision) ? {expected_revision:project.revision} : {})})}); memoryDirty = false; message($('project-memory-feedback'),'Project memory saved. Notes stay private in shared views.'); },'Requirements and private notes saved.'); });
   const templates = {
-    hosting:'Compare Cloudflare Workers, Vercel, Netlify, Render and Fly.io for a small team hosting a public web app. Compare pricing, deployment workflow and runtime limits.',
+    hosting:'Compare Cloudflare Workers and Vercel Functions for a small team deploying an HTTP API. Compare pricing, deployment workflow and runtime limits.',
     database:'Compare PostgreSQL, SQLite and MongoDB for a small application. Compare hosting options, transaction support and operational requirements.',
     monitoring:'Compare Sentry, Bugsnag and Rollbar for application error monitoring. Compare capture, retention and integrations.'
   };

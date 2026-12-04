@@ -360,6 +360,19 @@ describe("claim relations and application intent", () => {
 });
 
 describe("generic documentation criteria", () => {
+  it("ranks the matching Return value heading above incidental callback keywords", () => {
+    const markdown =
+      "# Array.prototype.map()\n\n## Parameters\n\nThe callback function receives a value and may return a value for each item. This return value is passed to the surrounding method.\n\n## Return value\n\nA new array containing the transformed elements.\n";
+    const excerpts = excerptCandidates(markdown, criterion("Return value"));
+    expect(excerpts.length).toBeGreaterThan(1);
+    expect(excerpts[0].section).toBe("Array.prototype.map() > Return value");
+    expect(excerpts[0].text).toBe(
+      "A new array containing the transformed elements.",
+    );
+    expect(markdown.slice(excerpts[0].start, excerpts[0].end)).toBe(
+      excerpts[0].text,
+    );
+  });
   it("uses the nearest criterion heading to retain an exact answer without repeated label words", () => {
     const markdown =
       "# Array.prototype.map()\n\n## Return value\n\nA new array with each element being the result of the callback function.\n\n## Other notes\n\nSee the related examples below.\n";
@@ -390,6 +403,77 @@ describe("generic documentation criteria", () => {
         criterion("Callback meaning"),
       ),
     ).toBe(true);
+  });
+});
+
+describe("base prices and named feature charges", () => {
+  it("does not treat custom environment packs as the platform's base hosting price", () => {
+    const context = {
+      entityName: "Vercel",
+      sourceUrl: "https://vercel.com/docs/deployments/environments",
+      sourceTitle: "Environments",
+      section: "Environments > Pricing",
+    };
+    const text =
+      "Custom environments cost $50 per month for each pack of five.";
+    expect(evidenceRelevant(text, price, context)).toBe(false);
+    expect(
+      evidenceRelevant(text, criterion("Custom environment pricing"), context),
+    ).toBe(true);
+  });
+
+  it("does not treat build-pipeline CPU charges as the base application hosting price", () => {
+    const context = {
+      entityName: "Render",
+      sourceUrl: "https://render.com/docs/build-pipeline",
+      sourceTitle: "Build pipeline",
+      section: "Build pipeline > Pricing",
+    };
+    const text = "Build pipeline usage is billed at $0.12 per CPU hour.";
+    expect(evidenceRelevant(text, price, context)).toBe(false);
+    expect(
+      evidenceRelevant(text, criterion("Build pipeline pricing"), context),
+    ).toBe(true);
+  });
+
+  it("rejects a fictional ancillary feature while preserving explicit feature questions", () => {
+    const context = {
+      entityName: "Cedar",
+      sourceUrl: "https://cedar.com/docs/audit-trails",
+      sourceTitle: "Cedar Audit Trails",
+      section: "Audit trails > Monthly price",
+    };
+    const text = "Audit trails cost $4 per month.";
+    expect(evidenceRelevant(text, price, context)).toBe(false);
+    expect(
+      evidenceRelevant(text, criterion("Audit trail pricing"), context),
+    ).toBe(true);
+    expect(
+      evidenceRelevant(text, price, {
+        ...context,
+        sourceTitle: "Cedar Pricing",
+        section: "Pricing > Audit trails",
+      }),
+    ).toBe(false);
+  });
+
+  it("keeps ordinary service references and base-plan pricing eligible", () => {
+    const text = "The Standard plan costs $10 per month.";
+    for (const title of [
+      "Cedar Standard plan",
+      "Cedar service reference",
+      "Pricing",
+      "Cedar web services",
+    ]) {
+      expect(
+        evidenceRelevant(text, price, {
+          entityName: "Cedar",
+          sourceUrl: "https://cedar.com/guide",
+          sourceTitle: title,
+          section: "Monthly price",
+        }),
+      ).toBe(true);
+    }
   });
 });
 

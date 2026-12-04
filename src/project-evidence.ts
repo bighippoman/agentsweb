@@ -388,6 +388,37 @@ function productScope(text: string, context?: EvidenceContext): boolean {
   return product.every((name) => containsTerm(local, name));
 }
 
+function pricingTopicScope(
+  criterion: Criterion,
+  context?: EvidenceContext,
+): boolean {
+  if (!context) return true;
+  const generic = new Set(
+    words(
+      "pricing price cost budget billing rate plan monthly annual yearly hourly daily subscription usage free paid standard starter pro premium enterprise business tier basic platform service web application app hosting compute runtime function worker container virtual machine vps instance serverless request cpu time duration memory allocation overview introduction documentation docs guide reference api comparison account project quota limit customer technical custom additional extra how it works the a an of for and per on",
+    ).map(stem),
+  );
+  const entity = new Set(words(context.entityName ?? "").map(stem));
+  const explicit = new Set(
+    words(`${criterion.name} ${requestedProducts(context)}`).map(stem),
+  );
+  // A named feature's billing is not the base platform price. Generic service
+  // references remain eligible; an explicitly feature-specific criterion can
+  // authorize its topic without depending on a provider-name exception list.
+  return [
+    context.sourceTitle ?? "",
+    context.section?.split(" > ").at(-1) ?? "",
+  ].every((topic) =>
+    words(topic)
+      .map(stem)
+      .filter(
+        (word) =>
+          !entity.has(word) && !generic.has(word) && !/^\d+$/.test(word),
+      )
+      .every((word) => explicit.has(word)),
+  );
+}
+
 /** Conservative relevance check, separate from exact quotation and numeric validation. */
 export function evidenceRelevant(
   text: string,
@@ -404,6 +435,7 @@ export function evidenceRelevant(
     return false;
   const name = criterion.name.toLowerCase();
   if (/pric|cost|budget|billing/.test(name)) {
+    if (!pricingTopicScope(criterion, context)) return false;
     const requested = `${name} ${criterion.description}`;
     if (
       !/\bsupport\b/i.test(requested) &&
@@ -573,7 +605,21 @@ export function excerptCandidates(
                 : 0),
           0,
         );
-        result.push({ text, start: blockStart, end, section, score });
+        const headingTerms = queryTerms(criterion.name),
+          nearestHeading = headings.filter(Boolean).at(-1) ?? "";
+        const directGenericHeading =
+          !/pric|cost|budget|billing|runtime|execution|cpu|memory|concurrency|timeout|deploy|workflow/i.test(
+            criterion.name,
+          ) &&
+          headingTerms.length > 0 &&
+          headingTerms.every((term) => containsTerm(nearestHeading, term));
+        result.push({
+          text,
+          start: blockStart,
+          end,
+          section,
+          score: score + (directGenericHeading ? 8 : 0),
+        });
       }
       blockStart = Math.max(end, blockStart + 1);
     }
