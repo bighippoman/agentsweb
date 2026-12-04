@@ -183,14 +183,20 @@ it.each([undefined, "350"])(
   },
 );
 
-it.each([403, 206])(
+it.each([403, 206, 200])(
   "rejects renderer success envelopes for an underlying HTTP %s source",
   async (status) => {
     const quickAction = vi.fn(async () =>
       Response.json({
         success: true,
         result: rendered,
-        meta: { status, finalUrl: "https://example.org/page" },
+        meta: {
+          status,
+          finalUrl: "https://example.org/page",
+          ...(status === 200
+            ? { headers: { "content-range": "bytes 0-10/100" } }
+            : {}),
+        },
       }),
     );
     const bindings = { ...env, BROWSER: { quickAction } } as unknown as Env;

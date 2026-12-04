@@ -111,14 +111,17 @@ export async function renderMarkdown(
         const data = JSON.parse(text + decoder.decode());
         if (!data.success || typeof data.result !== "string") return null;
         const status = data.meta?.status;
+        const partial =
+          status === 206 ||
+          typeof data.meta?.headers?.["content-range"] === "string";
         if (
-          typeof status === "number" &&
-          (status < 200 || status >= 300 || status === 206)
+          partial ||
+          (typeof status === "number" && (status < 200 || status >= 300))
         )
           throw new RetrievalError({
             code: [401, 403, 451].includes(status)
               ? "access_denied"
-              : status === 206
+              : partial
                 ? "partial_response"
                 : "http_error",
             stage: "provider",
