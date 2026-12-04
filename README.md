@@ -26,7 +26,7 @@ npm run dev
 npm run check
 ```
 
-Tests run in the Cloudflare Workers runtime with local D1, KV, and Queue bindings. Outbound requests are mocked; they never modify production.
+Worker tests use local D1, KV, and Queue bindings with mocked outbound requests; they never modify production. `npm run check` also executes the actual browser script against a simulated DOM to verify safe rendering, passage/source labels, collection authentication headers, recovery persistence and degraded status handling. Deployment checks include a real browser on desktop and narrow screens.
 
 ## Architecture
 
