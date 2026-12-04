@@ -223,7 +223,7 @@ export async function serviceStatus(env: Env, providers: unknown) {
   };
   return {
     status: d1.ok && kv.ok && queue.ok ? "ok" : "degraded",
-    version: "2.2.0",
+    version: "2.3.0",
     checked_at: new Date().toISOString(),
     dependencies: { d1, kv, queue },
     metrics,

@@ -21,15 +21,32 @@ export function publicUrl(raw: string): string | null {
 export async function safeFetch(
   raw: string,
   init: RequestInit = {},
+  policy?: {
+    beforeRequest?: (url: string) => Promise<void>;
+    headersForUrl?: (url: string) => Record<string, string>;
+  },
 ): Promise<Response> {
   let url = raw;
   const signal = init.signal
     ? AbortSignal.any([init.signal, AbortSignal.timeout(12_000)])
     : AbortSignal.timeout(12_000);
   for (let redirects = 0; redirects < 6; redirects++) {
+    await policy?.beforeRequest?.(url);
     const reason = blockedUrlReason(url);
     if (reason) throw new Error(reason);
-    const resp = await fetch(url, { ...init, redirect: "manual", signal });
+    const headers = new Headers(init.headers);
+    if (policy?.headersForUrl) {
+      headers.delete("if-none-match");
+      headers.delete("if-modified-since");
+      for (const [key, value] of Object.entries(policy.headersForUrl(url)))
+        headers.set(key, value);
+    }
+    const resp = await fetch(url, {
+      ...init,
+      headers,
+      redirect: "manual",
+      signal,
+    });
     if (
       resp.status >= 300 &&
       resp.status < 400 &&
@@ -37,6 +54,11 @@ export async function safeFetch(
     ) {
       await resp.body?.cancel();
       const next = new URL(resp.headers.get("location")!, url).href;
+      // A validator belongs to one representation, including same-origin paths.
+      const redirectHeaders = new Headers(init.headers);
+      redirectHeaders.delete("if-none-match");
+      redirectHeaders.delete("if-modified-since");
+      init = { ...init, headers: redirectHeaders };
       if (new URL(next).origin !== new URL(url).origin) {
         const headers = new Headers(init.headers);
         for (const key of [...headers.keys()])

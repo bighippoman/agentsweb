@@ -1,4 +1,4 @@
-import type { Env, Document } from "./types.js";
+import type { Env, Document, RetrievalFailure } from "./types.js";
 import { normalizeUrl } from "./url-identity.js";
 import { publicUrl } from "./transport.js";
 import { hash, passages, selectSection, contentProblem } from "./content.js";
@@ -164,7 +164,7 @@ async function stats(env: Env) {
     rejected: values.rejected ?? 0,
     counters_since: "2026-11-02",
     search: "D1 FTS5",
-    version: "2.2.0",
+    version: "2.3.0",
   };
 }
 
@@ -358,8 +358,11 @@ async function handle(
     return documentResponse(doc, p, request);
   }
   if (method === "GET" && path === "/fetch" && target) {
+    const expectedText = p.get("expected_text")?.trim();
+    if (p.has("expected_text") && (!expectedText || expectedText.length > 256))
+      return json({ error: "expected_text must contain 1 to 256 characters" }, 400);
     if (
-      p.get("allow_stale") === "true" &&
+      !expectedText && p.get("allow_stale") === "true" &&
       p.get("refresh") !== "true" &&
       finite(p.get("max_age"), 3600, 0, 2592000) > 0
     ) {
@@ -382,18 +385,22 @@ async function handle(
         return response;
       }
     }
+    let failure: RetrievalFailure | undefined;
     const result = await fetchDocument(env, target, {
+      expectedText,
+      onFailure: reason => { failure = reason; },
       maxAge:
         p.get("refresh") === "true"
           ? 0
           : finite(p.get("max_age"), 3600, 0, 2592000),
       signal: request.signal,
-      allowArchive: p.get("allow_archive") === "true",
+      allowArchive: !expectedText && p.get("allow_archive") === "true",
     });
     if (!result)
       return json(
         {
           error: "No readable public content was retrieved",
+          ...(failure ? { failure } : {}),
           completeness: "unavailable",
           timing_ms: Date.now() - started,
         },

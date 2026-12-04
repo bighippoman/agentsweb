@@ -11,12 +11,12 @@ export async function hash(text: string): Promise<string> {
 }
 
 /** Quality heuristics are not a prompt-injection security boundary. */
-export function contentProblem(markdown: string): string | null {
-  if (markdown.length < 200) return "insufficient readable content";
+export function contentProblem(markdown: string, mediaType?: string | null): string | null {
+  const nativeText = !!mediaType && /^(?:text\/(?:plain|csv|tab-separated-values|markdown)|application\/(?:[\w.+-]*\+)?json|application\/pdf)(?:;|$)/i.test(mediaType);
   if (markdown.length > 1_000_000) return "document exceeds 1 MB text limit";
   const head = markdown.slice(0, 1800);
   if (
-    /(?:complete|solve|enter|verify).{0,30}captcha|checking your browser|please verify you are human|enable javascript and cookies|^\s*access denied\s*$/im.test(
+    /(?:complete|solve|enter|verify).{0,30}captcha|checking your browser|please verify you are human|enable javascript and cookies|^\s*(?:#{1,6}\s*)?access denied\s*$/im.test(
       head,
     )
   )
@@ -27,6 +27,9 @@ export function contentProblem(markdown: string): string | null {
     )
   )
     return "access wall";
+  const nativeJson = !!mediaType && /^application\/(?:[\w.+-]*\+)?json(?:;|$)/i.test(mediaType);
+  if (nativeJson ? !markdown.trim() : nativeText ? !/[\p{L}\p{N}]/u.test(markdown) : markdown.length < 200)
+    return "insufficient readable content";
   const words = markdown.toLowerCase().match(/[\p{L}\p{N}]{3,}/gu) ?? [];
   if (words.length > 200 && new Set(words).size / words.length < 0.03)
     return "repetitive content";

@@ -66,6 +66,12 @@ export async function readDocument(
     .bind(url, Date.now())
     .first<DocumentRow>();
   if (row) {
+    if (
+      row.final_url &&
+      row.final_url !== url &&
+      (await removal(env, row.final_url))
+    )
+      return null;
     const markdown = await env.CACHE.get(
       row.body_key || `body:${row.content_hash}`,
     );
@@ -83,7 +89,7 @@ export async function ingest(
 ): Promise<Document> {
   const url = normalizeUrl(value.url);
   if (await removal(env, url)) throw new Error("content removed");
-  const problem = contentProblem(value.markdown);
+  const problem = contentProblem(value.markdown, value.content_type);
   if (problem) throw new Error(problem);
   const now = Date.now(),
     contentHash = await hash(value.markdown);
@@ -116,10 +122,10 @@ export async function ingest(
   await env.CACHE.put(bodyKey, value.markdown, { expirationTtl: 30 * 86400 });
   const statements = [
     env.DB.prepare(
-      `INSERT INTO documents(url,host,title,content_hash,source,source_kind,completeness,retrieved_at,verified_at,expires_at,archived_at,body_key,checked_at,origin_etag,origin_last_modified,validated_not_modified,next_refresh_at,last_changed_at,body_stored_at)
-      VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?) ON CONFLICT(url) DO UPDATE SET body_key=excluded.body_key,title=excluded.title,content_hash=excluded.content_hash,source=excluded.source,source_kind=excluded.source_kind,
+      `INSERT INTO documents(url,host,title,content_hash,source,source_kind,completeness,retrieved_at,verified_at,expires_at,archived_at,body_key,checked_at,origin_etag,origin_last_modified,validated_not_modified,next_refresh_at,last_changed_at,body_stored_at,final_url,content_type)
+      VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?) ON CONFLICT(url) DO UPDATE SET body_key=excluded.body_key,title=excluded.title,content_hash=excluded.content_hash,source=excluded.source,source_kind=excluded.source_kind,
       completeness=excluded.completeness,retrieved_at=excluded.retrieved_at,verified_at=excluded.verified_at,expires_at=excluded.expires_at,archived_at=excluded.archived_at,
-      checked_at=excluded.checked_at,origin_etag=excluded.origin_etag,origin_last_modified=excluded.origin_last_modified,validated_not_modified=0,next_refresh_at=excluded.next_refresh_at,
+      checked_at=excluded.checked_at,origin_etag=excluded.origin_etag,origin_last_modified=excluded.origin_last_modified,final_url=excluded.final_url,content_type=excluded.content_type,validated_not_modified=0,next_refresh_at=excluded.next_refresh_at,
       last_changed_at=CASE WHEN documents.content_hash=excluded.content_hash THEN COALESCE(documents.last_changed_at,documents.retrieved_at) ELSE excluded.last_changed_at END,body_stored_at=excluded.body_stored_at,refresh_failures=0
       WHERE excluded.checked_at >= COALESCE(documents.checked_at,documents.retrieved_at)`,
     ).bind(
@@ -142,6 +148,8 @@ export async function ingest(
       doc.next_refresh_at!,
       doc.last_changed_at!,
       now,
+      doc.final_url ?? null,
+      doc.content_type ?? null,
     ),
     env.DB.prepare(
       "INSERT INTO versions(url,content_hash,retrieved_at,body_key) VALUES(?,?,?,?) ON CONFLICT(url,content_hash) DO UPDATE SET retrieved_at=MAX(versions.retrieved_at,excluded.retrieved_at),body_key=excluded.body_key",
@@ -282,7 +290,7 @@ export async function search(
   const run = async (expression: string) =>
     (
       await env.DB.prepare(
-        `SELECT c.*,d.source,d.source_kind,d.completeness,d.retrieved_at,d.checked_at,d.verified_at,bm25(chunks_fts,8,5,1) AS rank
+        `SELECT c.*,d.source,d.source_kind,d.completeness,d.retrieved_at,d.checked_at,d.verified_at,d.final_url,bm25(chunks_fts,8,5,1) AS rank
     FROM chunks_fts JOIN chunks c ON c.id=chunks_fts.rowid JOIN documents d ON d.url=c.url AND d.content_hash=c.content_hash
     WHERE chunks_fts MATCH ? AND d.expires_at>? ${url ? "AND d.url=?" : ""} ORDER BY rank LIMIT 80`,
       )
@@ -306,6 +314,11 @@ export async function search(
     if (!removed.has(row.url))
       removed.set(row.url, !!(await removal(env, row.url)));
     if (removed.get(row.url)) continue;
+    if (row.final_url && row.final_url !== row.url) {
+      if (!removed.has(row.final_url))
+        removed.set(row.final_url, !!(await removal(env, row.final_url)));
+      if (removed.get(row.final_url)) continue;
+    }
     const compact = compactPassage(
       {
         url: row.url,
@@ -395,6 +408,9 @@ export function evidence(doc: Document) {
     source: doc.source,
     source_kind: doc.source_kind,
     completeness: doc.completeness,
+    ...(doc.content_type ? { content_type: doc.content_type } : {}),
+    ...(doc.final_url ? { final_url: doc.final_url } : {}),
+    ...(doc.extraction_note ? { extraction_note: doc.extraction_note } : {}),
     content_hash: doc.content_hash,
     retrieved_at: new Date(doc.retrieved_at).toISOString(),
     verified_at: doc.verified_at

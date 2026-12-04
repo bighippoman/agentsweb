@@ -10,7 +10,23 @@ An evidence-based research workspace, readable web content and a searchable publ
 - [Service status](https://agentsweb.org/status)
 - [Daily public API benchmark](https://github.com/bighippoman/agentsweb/actions/workflows/benchmark.yml)
 
-## What changed in 2.2
+## What changed in 2.3
+
+The fetch API reads public JSON, CSV and plain text directly. Document metadata identifies the original media type. A partial origin response cannot overwrite a complete cached document. Conditional refresh uses validators for the final resource that issued them.
+
+Public `application/pdf` responses use the configured Cloudflare text-extraction service. PDF results have `source: "pdf-text"`, `completeness: "partial"` and an `extraction_note` because images, scanned pages, layout and reading order may be missing. PDF conversion reads the document’s text layer without invoking image models or OCR. Missing conversion support, unreadable text or an exhausted conversion budget returns an explicit failure. The service waits up to eight seconds for PDF conversion and applies a separate daily allowance (`PDF_DAILY_CONVERSIONS`, default 100, maximum 200, or 0 to disable it).
+
+For dynamic pages, pass `expected_text` to `/fetch` to verify a known record before accepting a result. The check accepts 1–256 characters, ignores case and whitespace differences, and runs before the output is sliced. A loading indicator or a missing record can trigger hosted rendering. If verification fails, the API returns an unavailable result and keeps the previous document.
+
+When retrieval cannot produce a document, `/fetch` returns HTTP 502 with `completeness: "unavailable"` and a structured `failure`: `code`, `stage`, `message`, `retryable`, and optional `http_status` or `content_type`. Codes are `blocked_url`, `removed`, `robots_denied`, `access_denied`, `http_error`, `partial_response`, `unsupported_type`, `invalid_text`, `invalid_json`, `pdf_unavailable`, `conversion_budget`, `conversion_failed`, `content_not_ready`, and `unavailable`. Stages are `policy`, `origin`, `conversion`, or `provider`. Invalid `expected_text` or a rejected input URL returns HTTP 400. An existing removal rule returns HTTP 451 before retrieval. Other early checks can return their own HTTP status, such as 429 for rate limiting. Required-phrase checks retain URL, robots and access policies and use live sources. A match establishes the presence of text. Use `refresh=true` when a fresh retrieval is needed.
+
+```sh
+curl -G 'https://agentsweb.org/fetch' \
+  --data-urlencode 'url=https://agentsweb.org/docs' \
+  --data-urlencode 'expected_text=Read cached content'
+```
+
+## Research workspaces in 2.2
 
 A question becomes an editable research plan, then a comparison matrix with a visible source, time and model-token budget. Approve the plan before retrieval starts. Runs preserve progress when paused and resumed. Requirements, private notes and preferred sources stay with the project and are available through Intercept 6.2's `research_workspace` tool.
 
@@ -108,7 +124,7 @@ npm run benchmark
 AGENTSWEB_BASE_URL=https://your-preview.workers.dev npm run benchmark
 ```
 
-The separate daily benchmark retrieves three public documentation pages, asks natural questions, verifies exact passage offsets against the stored Markdown, checks response bounds and probes dependency health/metrics. Failed requests and empty expected results fail the run. JSON artifacts remain available for 30 days. This is a small dated sample, not a general quality or uptime claim.
+The separate daily benchmark parses fresh repository JSON, retrieves three public documentation pages, asks natural questions, verifies exact passage offsets against the stored Markdown, checks response bounds and probes dependency health/metrics. Failed requests and empty expected results fail the run. JSON artifacts remain available for 30 days. This is a small dated sample, not a general quality or uptime claim.
 
 ## API compatibility
 
@@ -133,7 +149,9 @@ npx wrangler deploy --env=''
 
 The `[ai]` binding enables Workers AI for bounded planning and evidence synthesis. Run and daily caps are configured through `PROJECT_MAX_RUN_*` and `PROJECT_DAILY_AI_TOKENS`; the default daily model allowance is 250,000 tokens, with separate source/search allowances. Model reservations are made before calls, then reconciled to reported usage when available. Failed calls retain their reservations.
 
-Production secrets are existing `ADMIN_SECRET`, `CF_API_TOKEN`, and `CF_ACCOUNT_ID` bindings, plus optional `BRAVE_API_KEY` or `SEARXNG_URL`. Never commit their values. Preview can test direct/native retrieval without renderer secrets. Migration `0004_research_collections.sql` is additive and initializes validation/scheduling fields for existing documents. Migration `0005_queue_recovery.sql` preserves and classifies expired legacy refresh records separately from active queue work. Additive migration `0006_research_projects.sql` adds private projects, runs, leased tasks, immutable evidence, proposals, readonly shares and budget accounting.
+The `[browser]` binding enables Cloudflare Browser Run in production and preview without API-token secrets. Rendering follows a successful public HTML/Markdown origin response and repeats the URL, removal and robots checks; access denials do not trigger rendering. It uses at most three concurrent global D1 leases, an eight-second navigation timeout and a twelve-second action timeout. `BROWSER_DAILY_RENDERS` is an optional owner-configured daily attempt budget; 0 disables rendering. Preview sets 100, while production leaves it unset to preserve existing capacity under the public request limits, bounded concurrency and Cloudflare service limits. Failed attempts retain any daily reservation, and abandoned calls retain their lease until completion or its 45-second expiry. A late or incomplete result cannot replace the complete cached document.
+
+`ADMIN_SECRET` authorizes administrative routes. Optional secrets are `BRAVE_API_KEY` or `SEARXNG_URL` for search, and legacy `CF_API_TOKEN`/`CF_ACCOUNT_ID` for Browser Run REST fallback when the native binding is absent. Never commit their values. Migration `0004_research_collections.sql` is additive and initializes validation/scheduling fields for existing documents. Migration `0005_queue_recovery.sql` preserves and classifies expired legacy refresh records separately from active queue work. Additive migration `0006_research_projects.sql` adds private projects, runs, leased tasks, immutable evidence, proposals, readonly shares and budget accounting. Migration `0007_origin_representation.sql` binds origin validators to the checked final URL and retains the response media type; older documents remain readable and receive a full origin fetch before their validators are reused.
 
 Before deploying, retain the previous Worker version ID. Roll back code with `wrangler rollback <version-id>`; the additive D1 migration and legacy KV entries are retained. A rollback to v1 does not remove its original cache. Review pending Queue jobs when rolling back because the old Worker has no Queue handler.
 
