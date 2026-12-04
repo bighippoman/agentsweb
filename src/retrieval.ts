@@ -99,7 +99,7 @@ export async function retrieve(
           const response = await safeFetch(url, {
             headers: {
               Accept: "text/markdown, text/html;q=0.9",
-              "User-Agent": "agentsweb/2.1 (+https://agentsweb.org/about)",
+              "User-Agent": "agentsweb/2.2 (+https://agentsweb.org/about)",
               ...validators,
             },
             signal: AbortSignal.any([signal, AbortSignal.timeout(6000)]),
@@ -127,7 +127,7 @@ export async function retrieve(
           const text = await response.text();
           const markdown = /html/i.test(ct)
             ? convertHtmlToMarkdown(text, response.url)
-            : cleanMarkdown(text, url);
+            : cleanMarkdown(text, response.url);
           return {
             markdown,
             source: /markdown/i.test(ct) ? "native-markdown" : "origin",

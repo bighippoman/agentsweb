@@ -9,6 +9,7 @@ import {
 import { normalizeUrl } from "./url-identity.js";
 import type { Env, Document, Passage } from "./types.js";
 import { observeDocument, watchFailure } from "./watch.js";
+import { observeResearchDocument } from "./project-evidence.js";
 
 type DocumentRow = Omit<Document, "markdown"> & { body_key?: string };
 
@@ -171,8 +172,13 @@ export async function ingest(
   )
     .bind(url)
     .first<{ content_hash: string; checked_at: number }>();
-  if (current?.content_hash === contentHash && current.checked_at === checkedAt)
+  if (
+    current?.content_hash === contentHash &&
+    current.checked_at === checkedAt
+  ) {
     await observeDocument(env, doc, bodyKey);
+    await observeResearchDocument(env, doc);
+  }
   return doc;
 }
 
@@ -411,10 +417,10 @@ export function evidence(doc: Document) {
 
 export async function refreshCadence(env: Env, url: string): Promise<number> {
   const row = await env.DB.prepare(
-    `SELECT EXISTS(SELECT 1 FROM collection_sources WHERE url=?) AS watched,
+    `SELECT (EXISTS(SELECT 1 FROM collection_sources WHERE url=?) OR EXISTS(SELECT 1 FROM research_snapshots s JOIN research_projects p ON p.id=s.project_id WHERE s.url=? AND p.watch_enabled=1 AND p.watch_paused=0)) AS watched,
     (SELECT last_accessed_at FROM documents WHERE url=?) AS accessed`,
   )
-    .bind(url, url)
+    .bind(url, url, url)
     .first<{ watched: number; accessed: number | null }>();
   return row?.watched ||
     (row?.accessed && row.accessed > Date.now() - 86400_000)
