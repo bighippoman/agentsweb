@@ -315,8 +315,8 @@ describe("claim relations and application intent", () => {
         runtime,
         {
           ...context,
-          requirements:
-            "The app needs background workflows and durable execution",
+          researchQuestion:
+            "Compare web-app platforms including their background workflows and durable execution",
         },
       ),
     ).toBe(true);
@@ -433,12 +433,13 @@ describe("nested billable modules on a runtime pricing page", () => {
     expect(
       evidenceRelevant(text, price, {
         ...context,
-        requirements: "Include the cost of running containers",
+        researchQuestion:
+          "Compare Functions including the cost of running containers",
       }),
     ).toBe(true);
     expect(
       evidenceRelevant(text, criterion("Container pricing"), context),
-    ).toBe(true);
+    ).toBe(false);
     expect(
       evidenceRelevant("Message queues cost $5 per month.", price, {
         ...context,
@@ -470,5 +471,78 @@ describe("nested billable modules on a runtime pricing page", () => {
         section: "Pricing > Containers",
       }),
     ).toBe(true);
+  });
+});
+
+describe("constraints do not authorize unrelated products", () => {
+  it("does not interpret a deployment-workflow criterion or separation requirement as a Workflows-product request", () => {
+    const context = {
+      entityName: "Nimbus Functions",
+      sourceUrl: "https://nimbus.com/functions/pricing",
+      sourceTitle: "Pricing",
+      section: "Pricing > Workflows",
+      researchQuestion:
+        "Compare hosting providers on pricing, deployment workflow and runtime limits",
+      requirements:
+        "Keep paid support and separate workflow products distinct.",
+    };
+    expect(
+      evidenceRelevant("The workflow plan costs $5 per month.", price, context),
+    ).toBe(false);
+    expect(
+      evidenceRelevant("The workflow plan costs $5 per month.", price, {
+        ...context,
+        entityName: "Nimbus",
+        sourceUrl: "https://nimbus.com/workflows",
+        sourceTitle: "Nimbus Workflows",
+      }),
+    ).toBe(false);
+    expect(
+      evidenceRelevant("The workflow plan costs $5 per month.", price, {
+        ...context,
+        sourceTitle: "Functions Workflows",
+        researchQuestion:
+          "Compare hosting providers including their separate Workflows service pricing",
+      }),
+    ).toBe(true);
+  });
+
+  it("cannot inherit product scope from a pricing-page URL for an unrelated named subsection", () => {
+    const context = {
+      entityName: "Nimbus Functions",
+      sourceUrl: "https://nimbus.com/functions/pricing",
+      sourceTitle: "Pricing",
+    };
+    const text =
+      "The Free plan includes 5 GB; additional database storage costs $0.75 per GB per month.";
+    expect(
+      evidenceRelevant(text, price, {
+        ...context,
+        section: "Pricing > LedgerDB",
+      }),
+    ).toBe(false);
+    expect(
+      evidenceRelevant(text, price, { ...context, section: "Pricing > D1" }),
+    ).toBe(false);
+    expect(
+      evidenceRelevant("The paid plan costs $5 per month.", price, {
+        ...context,
+        section: "Pricing",
+      }),
+    ).toBe(true);
+    expect(
+      evidenceRelevant("The paid plan costs $5 per month.", price, {
+        ...context,
+        section: "Pricing > Functions",
+      }),
+    ).toBe(true);
+  });
+
+  it("does not use example-pricing workload timings as runtime caps", () => {
+    expect(
+      evidenceRelevant("| CPU time | 7 ms per request |", runtime, {
+        section: "Pricing > Functions > Example pricing > Example 1",
+      }),
+    ).toBe(false);
   });
 });

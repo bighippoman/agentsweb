@@ -298,7 +298,7 @@ const projectFetcher = async (url, options = {}) => {
 };
 const research = browser(workspacePage, projectFetcher);
 research.context.location = new URL("https://agentsweb.org/workspace");
-vm.runInContext(siteScript, research.context);
+vm.runInContext(siteScript.replace("function schedulePoll()", "globalThis.pollWorkspace = () => refreshProject(true); function schedulePoll()"), research.context);
 research.document.querySelector('[data-question-template="hosting"]').click();
 assert.match(research.document.getElementById("project-question").value, /Cloudflare Workers, Vercel, Netlify, Render and Fly.io/);
 assert.equal(projectCalls.length, 0);
@@ -354,6 +354,36 @@ research.document.getElementById("project-run").click();
 await settle();
 assert.equal(projectFixture.run.status, "queued");
 assert.match(research.document.getElementById("project-progress-detail").textContent, /2 \/ 12 source fetches/);
+assert.match(research.document.getElementById("workspace-status").textContent, /Research queued/);
+for (const [state, expected] of [["completed", /Research complete/], ["failed", /Research stopped with an error/], ["cancelled", /Run stopped/], ["budget_exhausted", /research budget was reached/]]) {
+  projectFixture.run.status = state;
+  await research.context.pollWorkspace();
+  await settle();
+  assert.match(research.document.getElementById("workspace-status").textContent, expected);
+  assert.doesNotMatch(research.document.getElementById("workspace-status").textContent, /queued/);
+  research.document.getElementById("project-refresh").click();
+  await settle();
+  assert.match(research.document.getElementById("workspace-status").textContent, /A new run is queued/);
+}
+for (const action of ["notes", "export", "error"]) {
+  if (action === "notes") submit(research, "project-memory-form");
+  if (action === "export") research.document.getElementById("project-recovery-export").click();
+  if (action === "error") {
+    research.context.fetch = async () => { throw new Error("Temporary refresh failure; try again."); };
+    await research.context.pollWorkspace();
+    research.context.fetch = projectFetcher;
+  }
+  await settle();
+  const notice = research.document.getElementById("workspace-status").textContent;
+  assert.match(notice, action === "notes" ? /private notes saved/ : action === "export" ? /Private recovery file exported/ : /Temporary refresh failure/);
+  projectFixture.run.status = "completed";
+  await research.context.pollWorkspace();
+  await settle();
+  assert.equal(research.document.getElementById("workspace-status").textContent, notice);
+  research.document.getElementById("project-refresh").click();
+  await settle();
+}
+console.log("PASS: terminal polling replaces stale queued notices and preserves later notes, exports and errors.");
 research.document.getElementById("project-pause").click();
 await settle();
 assert.equal(projectFixture.run.status, "paused");

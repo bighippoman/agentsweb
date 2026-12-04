@@ -553,6 +553,17 @@ describe("private research workspace", () => {
       ).status,
     ).toBe(400);
   });
+  it("prioritizes canonical deployment documentation over separate workflow products and narrow transfer guides", () => {
+    const links = relevantSourceLinks(
+      "[Workflows](https://nimbus.example.org/docs/workflows)\n[Claim deployments](https://nimbus.example.org/docs/deployments/claim-deployments)\n[Deployments](https://nimbus.example.org/docs/deployments)\n[Pricing](https://nimbus.example.org/docs/pricing)\n[Limits](https://nimbus.example.org/docs/limits)",
+      "https://nimbus.example.org/docs",
+      [{ id: "deployment", name: "Deployment workflow", description: "How to deploy a web app" }, { id: "price", name: "Pricing", description: "" }, { id: "limits", name: "Runtime limits", description: "" }],
+      { id: "nimbus", name: "Nimbus" },
+    );
+    expect(links).not.toContain("https://nimbus.example.org/docs/workflows");
+    expect(links.indexOf("https://nimbus.example.org/docs/deployments")).toBeLessThan(links.indexOf("https://nimbus.example.org/docs/deployments/claim-deployments"));
+    expect(links.slice(0, 3)).toEqual(expect.arrayContaining(["https://nimbus.example.org/docs/deployments", "https://nimbus.example.org/docs/pricing", "https://nimbus.example.org/docs/limits"]));
+  });
   it("produces useful no-model findings backed by immutable exact evidence", async () => {
     const project = await create();
     await plan(project);

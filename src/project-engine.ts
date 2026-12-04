@@ -68,9 +68,15 @@ export function relevantSourceLinks(
   const productTerms = corporateDomain
     ? entityTerms.filter((term) => term !== brand && term !== suffix)
     : [];
-  const terms = criteria.flatMap(
+  let terms = criteria.flatMap(
     (criterion) => criterion.name.toLowerCase().match(/[a-z]{3,}/g) ?? [],
   );
+  const deployment = criteria.some((criterion) => /deploy|ci\s*\/\s*cd/.test(criterion.name.toLowerCase()));
+  if (deployment) {
+    // A deployment workflow is not a vendor's separate Workflows product.
+    terms = terms.filter((term) => !/^workflows?$/.test(term));
+    terms.push("deploy", "deployment", "get-started", "getting-started", "quickstart");
+  }
   if (terms.some((term) => /pric|cost|budget/.test(term)))
     terms.push("pricing", "plans", "cost");
   if (terms.some((term) => /limit|runtime|quota|perform/.test(term)))
@@ -104,10 +110,13 @@ export function relevantSourceLinks(
         continue;
       const text = `${match[1]} ${target.pathname}`.toLowerCase();
       if (productTerms.some((term) => !text.includes(term))) continue;
-      const score = terms.reduce(
+      const topicTerms = [...new Set(terms)];
+      const leaf = target.pathname.split("/").filter(Boolean).at(-1)?.replace(/\.md$/, "") ?? "";
+      const canonical = topicTerms.some((term) => leaf === term || leaf === term + "s");
+      const score = topicTerms.reduce(
         (sum, term) => sum + (text.includes(term) ? 1 : 0),
         0,
-      );
+      ) + (canonical ? 4 : 0);
       if (score) candidates.push({ url: normalizeUrl(target.href), score });
     } catch {}
   }

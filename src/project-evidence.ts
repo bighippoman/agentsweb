@@ -246,6 +246,16 @@ function sourceTopic(context?: EvidenceContext): string {
   return `${context?.sourceTitle ?? ""} ${context?.section ?? ""} ${path}`;
 }
 
+const withoutGenericWorkflow = (value: string) =>
+  value.replace(
+    /\b(?:deployment|development|git|ci\/cd|build|release)\s+workflows?\b/gi,
+    "",
+  );
+const requestedProducts = (context?: EvidenceContext) =>
+  withoutGenericWorkflow(
+    `${context?.researchQuestion ?? ""} ${context?.entityName ?? ""} ${context?.entityUrl ?? ""}`,
+  );
+
 /** A shared vendor does not make every product answer the user's application task. */
 function taskScope(context?: EvidenceContext): boolean {
   if (!context) return true;
@@ -256,15 +266,10 @@ function taskScope(context?: EvidenceContext): boolean {
     )
   )
     return true;
-  const workflowLabels = (value: string) =>
-    value.replace(
-      /\b(?:deployment|development|git|ci\/cd|build|release)\s+workflows?\b/gi,
-      "",
-    );
-  const topic = workflowLabels(sourceTopic(context));
-  const requested = workflowLabels(
-    `${intent} ${context.entityName ?? ""} ${context.entityUrl ?? ""}`,
-  );
+  const topic = withoutGenericWorkflow(sourceTopic(context));
+  // Requirements often say "keep separate workflow products distinct". Their
+  // mere mention is a constraint, never permission to broaden product scope.
+  const requested = requestedProducts(context);
   // Product families, not provider names. An explicitly requested family stays
   // eligible; otherwise a workflow/database service is not a web-hosting answer.
   for (const family of [
@@ -286,7 +291,7 @@ function nestedModuleScope(
     !/\b(?:workers?|functions?|serverless\s+runtime)\b/i.test(entity)
   )
     return true;
-  const requested = `${entity} ${context?.researchQuestion ?? ""} ${context?.requirements ?? ""} ${criterion.name} ${criterion.description}`;
+  const requested = requestedProducts(context);
   const modules = [
     /\bcontainers?\b/i,
     /\b(?:workflows?|task orchestration|durable execution)\b/i,
@@ -338,6 +343,47 @@ function productScope(text: string, context?: EvidenceContext): boolean {
   // On the vendor's own site, the product must be the page/section's subject.
   // "Containers require a paid Functions plan" does not price Functions itself.
   const vendorNamed = names.some((name) => containsTerm(vendor, name));
+  if (
+    vendorNamed &&
+    !product.some((name) =>
+      containsTerm(
+        `${context.sourceTitle ?? ""} ${context.section ?? ""}`,
+        name,
+      ),
+    )
+  ) {
+    // A URL such as /functions/pricing may contain many unrelated modules.
+    // Only a generic page/section can inherit product identity from the URL;
+    // a named subsection must establish its own product subject.
+    const generic = new Set([
+      "pricing",
+      "price",
+      "prices",
+      "overview",
+      "introduction",
+      "documentation",
+      "docs",
+      "limits",
+      "limit",
+      "quotas",
+      "quota",
+      "plans",
+      "plan",
+      "rates",
+      "rate",
+      "billing",
+      "usage",
+      "costs",
+      "cost",
+      "reference",
+      "platform",
+      "guide",
+    ]);
+    const sections = words(context.section || context.sourceTitle || "").filter(
+      (word) => !containsTerm(vendor, word),
+    );
+    if (sections.some((word) => !generic.has(word))) return false;
+  }
   const local = vendorNamed ? primary : `${primary} ${text}`;
   return product.every((name) => containsTerm(local, name));
 }
@@ -398,7 +444,7 @@ export function evidenceRelevant(
     );
   if (runtime) {
     if (
-      /\b(?:changelog|release notes?|benchmarks?|case studies)\b/i.test(
+      /\b(?:changelog|release notes?|benchmarks?|case studies|example pricing|example use case)\b/i.test(
         sourceTopic(context),
       ) &&
       !/\b(?:histor|change|improvement)\w*\b/i.test(
