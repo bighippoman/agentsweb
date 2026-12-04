@@ -5,6 +5,15 @@ compatibility_flags = ["nodejs_compat"]
 workers_dev = false
 preview_urls = false
 
+[ai]
+binding = "AI"
+
+[vars]
+PROJECT_DAILY_AI_TOKENS = "250000"
+PROJECT_MAX_RUN_AI_TOKENS = "32000"
+PROJECT_MAX_RUN_SOURCES = "24"
+PROJECT_MAX_RUN_SECONDS = "300"
+
 [[routes]]
 pattern = "agentsweb.org"
 custom_domain = true
@@ -47,6 +56,16 @@ name = "agentsweb-preview"
 workers_dev = true
 preview_urls = true
 routes = []
+compatibility_flags = ["nodejs_compat", "global_fetch_strictly_public"]
+
+[env.preview.ai]
+binding = "AI"
+
+[env.preview.vars]
+PROJECT_DAILY_AI_TOKENS = "250000"
+PROJECT_MAX_RUN_AI_TOKENS = "32000"
+PROJECT_MAX_RUN_SOURCES = "24"
+PROJECT_MAX_RUN_SECONDS = "300"
 
 [[env.preview.kv_namespaces]]
 binding = "CACHE"

@@ -23,10 +23,14 @@ import { sitePage, siteScript, siteStyle } from "./site.js";
 import { collectionRoute } from "./collections.js";
 import { metric, metricRoute, serviceStatus } from "./metrics.js";
 import { watchFailure } from "./watch.js";
+import { projectRoute } from "./project-api.js";
+import { processProjectTask, recoverProjectTasks } from "./project-engine.js";
+import type { ResearchQueueMessage } from "./project-types.js";
 
 const headers = {
   "Access-Control-Allow-Origin": "*",
-  "Access-Control-Allow-Methods": "GET, HEAD, PUT, POST, DELETE, OPTIONS",
+  "Access-Control-Allow-Methods":
+    "GET, HEAD, PUT, POST, PATCH, DELETE, OPTIONS",
   "Access-Control-Allow-Headers": "Content-Type, Authorization, If-None-Match",
   "X-Content-Type-Options": "nosniff",
   "Referrer-Policy": "no-referrer",
@@ -160,7 +164,7 @@ async function stats(env: Env) {
     rejected: values.rejected ?? 0,
     counters_since: "2026-11-02",
     search: "D1 FTS5",
-    version: "2.1.0",
+    version: "2.2.0",
   };
 }
 
@@ -175,9 +179,9 @@ async function handle(
     method = request.method,
     path = u.pathname;
   if (method === "OPTIONS") return new Response(null, { status: 204, headers });
-  if (!["GET", "HEAD", "POST", "PUT", "DELETE"].includes(method))
+  if (!["GET", "HEAD", "POST", "PUT", "PATCH", "DELETE"].includes(method))
     return json({ error: "method not allowed" }, 405);
-  if (method === "HEAD" && path !== "/health")
+  if (method === "HEAD" && path !== "/health" && !path.startsWith("/projects"))
     return new Response(null, { status: 200, headers });
   if (path === "/assets/site.css")
     return new Response(siteStyle, {
@@ -240,7 +244,10 @@ async function handle(
   const isAdmin = await admin(request, env),
     ip = request.headers.get("CF-Connecting-IP") ?? "unknown";
   const action =
-    method === "PUT" || method === "POST" || method === "DELETE"
+    method === "PUT" ||
+    method === "POST" ||
+    method === "PATCH" ||
+    method === "DELETE"
       ? "write"
       : path === "/fetch" || path === "/research"
         ? "fetch"
@@ -251,6 +258,10 @@ async function handle(
       429,
       { "Retry-After": "60" },
     );
+  if (path === "/projects" || path.startsWith("/projects/")) {
+    const response = await projectRoute(request, env, json, body);
+    if (response) return response;
+  }
   if (path === "/collections" || path.startsWith("/collections/")) {
     const collectionResponse = await collectionRoute(request, env, json, body);
     if (collectionResponse) return collectionResponse;
@@ -652,9 +663,26 @@ export default {
     );
     return response;
   },
-  async queue(batch: MessageBatch<{ url: string }>, env: Env): Promise<void> {
+  async queue(
+    batch: MessageBatch<ResearchQueueMessage>,
+    env: Env,
+  ): Promise<void> {
     for (const message of batch.messages) {
+      if ("type" in message.body && message.body.type === "project_task") {
+        if (!/^[a-f0-9-]{36}$/.test(message.body.task_id)) {
+          message.ack();
+          continue;
+        }
+        try {
+          await processProjectTask(env, message.body.task_id);
+          message.ack();
+        } catch {
+          message.retry({ delaySeconds: 30 });
+        }
+        continue;
+      }
       if (
+        !("url" in message.body) ||
         typeof message.body?.url !== "string" ||
         publicUrl(message.body.url)
       ) {
@@ -695,6 +723,7 @@ export default {
     }
   },
   async scheduled(_event: ScheduledEvent, env: Env): Promise<void> {
+    await recoverProjectTasks(env);
     await scheduleRefresh(env);
     await env.DB.batch([
       env.DB.prepare("DELETE FROM limits WHERE expires_at<?").bind(Date.now()),

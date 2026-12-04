@@ -1,12 +1,25 @@
 export interface Env {
   CACHE: KVNamespace;
   DB: D1Database;
-  REVALIDATE: Queue<{ url: string }>;
+  REVALIDATE: Queue<import("./project-types.js").ResearchQueueMessage>;
   ADMIN_SECRET: string;
   CF_API_TOKEN?: string;
   CF_ACCOUNT_ID?: string;
   BRAVE_API_KEY?: string;
   SEARXNG_URL?: string;
+  AI?: {
+    run(
+      model: string,
+      input: any,
+      options?: { signal?: AbortSignal },
+    ): Promise<any>;
+  };
+  PROJECT_DAILY_AI_TOKENS?: string;
+  PROJECT_MAX_RUN_AI_TOKENS?: string;
+  PROJECT_MAX_RUN_SOURCES?: string;
+  PROJECT_MAX_RUN_SECONDS?: string;
+  PROJECT_DAILY_SOURCES?: string;
+  PROJECT_DAILY_RUNS?: string;
 }
 
 export interface Document {

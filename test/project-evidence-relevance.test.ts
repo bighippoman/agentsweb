@@ -1,0 +1,474 @@
+import { describe, expect, it } from "vitest";
+import { evidenceRelevant, excerptCandidates } from "../src/project-evidence";
+import type { Criterion } from "../src/project-types";
+
+const criterion = (name: string, description = ""): Criterion => ({
+  id: "criterion",
+  name,
+  description,
+});
+const price = criterion(
+  "Pricing",
+  "Recurring plans, paid usage and free tiers",
+);
+const runtime = criterion(
+  "Runtime limits",
+  "Execution duration, memory and invocation caps",
+);
+const deployment = criterion(
+  "Deployment workflow",
+  "Commands, steps and source integrations",
+);
+
+describe("criterion-specific evidence relevance", () => {
+  it.each([
+    "Supports any workload and scales with your needs.",
+    "Simple pricing designed for developers.",
+    "Our company raised $20 million in new funding.",
+    "53% of deployments were created by agents.",
+    "[Free plan](https://example.com/pricing)",
+  ])(
+    "does not turn generic or navigational text into a pricing finding: %s",
+    (text) => {
+      expect(evidenceRelevant(text, price, { section: "Pricing" })).toBe(false);
+    },
+  );
+
+  it.each([
+    "The Standard plan costs $12 per month, billed monthly.",
+    "Requests cost 3 cents per thousand invocations.",
+    "The free tier includes 100,000 requests each day.",
+    "Contact sales for enterprise pricing.",
+    "Usage costs 0.25 USD per million requests.",
+  ])("retains concrete pricing facts: %s", (text) => {
+    expect(evidenceRelevant(text, price)).toBe(true);
+  });
+
+  it.each([
+    "Uptime is 99.99% with enterprise reliability.",
+    "53% of deployments are now performed by agents.",
+    "Functions support Node.js 22 and modern JavaScript.",
+    "Fast runtime with generous limits and automatic scaling.",
+    "CPU usage costs $0.25 per million milliseconds.",
+  ])("rejects non-limit numbers for runtime: %s", (text) => {
+    expect(evidenceRelevant(text, runtime)).toBe(false);
+  });
+
+  it.each([
+    "Each invocation has a maximum CPU duration of 50 ms.",
+    "Functions receive 1024 MB of memory.",
+    "The maximum concurrency is 1000 invocations per region.",
+    "The request body size limit is 6 MB.",
+    "| Function duration | 10 seconds | 60 seconds |",
+  ])("retains measured runtime quantities: %s", (text) => {
+    expect(evidenceRelevant(text, runtime)).toBe(true);
+  });
+
+  it.each([
+    "53% of deployments are now performed by agents.",
+    "Developers love our fast deployments.",
+    "More than 1 million deployments last year.",
+    "GitHub stars increased 53% while deployments grew.",
+  ])("rejects deployment popularity statistics: %s", (text) => {
+    expect(evidenceRelevant(text, deployment)).toBe(false);
+  });
+
+  it.each([
+    "Connect your GitHub repository, then deploy the selected branch.",
+    "Run `nimbus deploy` from the terminal.",
+    "Build and deploy Docker containers from your repository.",
+    "GitLab integration supports automatic builds.",
+    "Open the dashboard and click Deploy to publish the application.",
+  ])("retains concrete deployment steps and integrations: %s", (text) => {
+    expect(evidenceRelevant(text, deployment)).toBe(true);
+  });
+
+  it("requires the model's quoted subset and answer to remain relevant", () => {
+    const excerpt =
+      "Supports any workload. The Standard plan costs $12 per month.";
+    expect(evidenceRelevant(excerpt, price)).toBe(true);
+    expect(evidenceRelevant("Supports any workload.", price)).toBe(false);
+    expect(evidenceRelevant("A scalable, flexible platform.", price)).toBe(
+      false,
+    );
+    expect(evidenceRelevant("The monthly price is $12.", price)).toBe(true);
+  });
+});
+
+describe("requested-product scope and exact excerpts", () => {
+  it("does not treat a product subdomain or global navigation as proof of product pricing", () => {
+    const markdown =
+      "# Nimbus plans\n\n## Pricing\n\nThe Pro CDN plan costs $20 per month.\n\n## Products\n\n[Nimbus Functions](https://functions.nimbus.com/)\n";
+    expect(
+      excerptCandidates(markdown, price, {
+        entityName: "Nimbus Functions",
+        entityUrl: "https://functions.nimbus.com/",
+        sourceUrl: "https://functions.nimbus.com/plans",
+        sourceTitle: "Nimbus plans",
+      }),
+    ).toEqual([]);
+  });
+
+  it("accepts a distinguishing product name in an actual heading or product-specific path", () => {
+    const text = "The Standard plan costs $5 per month.";
+    expect(
+      evidenceRelevant(text, price, {
+        entityName: "Nimbus Functions",
+        sourceUrl: "https://nimbus.com/plans",
+        sourceTitle: "Nimbus Functions pricing",
+      }),
+    ).toBe(true);
+    expect(
+      evidenceRelevant(text, price, {
+        entityName: "Nimbus Functions",
+        sourceUrl: "https://docs.nimbus.com/functions/pricing",
+        sourceTitle: "Pricing",
+      }),
+    ).toBe(true);
+    expect(
+      evidenceRelevant(text, price, {
+        entityName: "Nimbus Functions",
+        sourceUrl: "https://nimbus.com/plans",
+        sourceTitle: "Nimbus CDN pricing",
+      }),
+    ).toBe(false);
+  });
+
+  it("requires third-party excerpts to identify the requested product", () => {
+    const context = {
+      entityName: "Nimbus Functions",
+      sourceUrl: "https://comparison.example.org/pricing",
+      sourceTitle: "Hosting comparison",
+    };
+    expect(
+      evidenceRelevant("Nimbus Functions has a free tier.", price, context),
+    ).toBe(true);
+    expect(
+      evidenceRelevant("The CDN Pro plan costs $20 per month.", price, context),
+    ).toBe(false);
+  });
+
+  it("preserves heading context and exact offsets for relevant table rows", () => {
+    const markdown =
+      "# Nimbus Functions\n## Pricing\n| Plan | Monthly cost |\n| --- | --- |\n| Standard | $5/month |\n\n## Runtime limits\nUptime is 99.99%.\n";
+    const excerpts = excerptCandidates(markdown, price, {
+      entityName: "Nimbus Functions",
+      sourceUrl: "https://nimbus.com/product",
+      sourceTitle: "Nimbus",
+    });
+    expect(excerpts).toHaveLength(1);
+    expect(excerpts[0].text).toContain("$5/month");
+    expect(excerpts[0].section).toBe("Nimbus Functions > Pricing");
+    for (const excerpt of excerpts)
+      expect(markdown.slice(excerpt.start, excerpt.end)).toBe(excerpt.text);
+    expect(excerptCandidates(markdown, runtime)).toEqual([]);
+  });
+
+  it("scores the bounded text that is returned, and finds a relevant fact beyond a long generic opening", () => {
+    const markdown =
+      "# Product\n\n## Pricing\n\n" +
+      "Built for everyone with flexible workloads. ".repeat(35) +
+      "The Standard plan costs $8 per month, billed monthly.\n";
+    const excerpts = excerptCandidates(markdown, price);
+    expect(excerpts.length).toBeGreaterThan(0);
+    for (const excerpt of excerpts) {
+      expect(excerpt.text).toContain("$8 per month");
+      expect(excerpt.text.length).toBeLessThanOrEqual(800);
+      expect(markdown.slice(excerpt.start, excerpt.end)).toBe(excerpt.text);
+    }
+  });
+});
+
+describe("claim relations and application intent", () => {
+  it.each([
+    "Functions now build 14 seconds faster with the new compiler.",
+    "The execution benchmark completed in 14 seconds on average.",
+    "CPU execution is billed in 10 ms increments.",
+    "Our function builds take 14 seconds.",
+    "The maximum build duration is 45 minutes.",
+  ])(
+    "does not label observed performance or billing granularity as a runtime cap: %s",
+    (text) => {
+      expect(evidenceRelevant(text, runtime)).toBe(false);
+    },
+  );
+
+  it("does not use a historic release-note limit as the current limit", () => {
+    expect(
+      evidenceRelevant(
+        "The maximum function duration increased to 60 seconds.",
+        runtime,
+        {
+          sourceUrl: "https://example.com/changelog/function-limits",
+          sourceTitle: "Release notes",
+        },
+      ),
+    ).toBe(false);
+    expect(
+      evidenceRelevant(
+        "The maximum function duration is 60 seconds.",
+        runtime,
+        {
+          sourceUrl: "https://example.com/docs/functions/limits",
+          sourceTitle: "Function limits",
+        },
+      ),
+    ).toBe(true);
+  });
+
+  it.each([
+    "Schedule cron jobs and integrate queues using your configuration.",
+    "Configure scheduled workflows from the dashboard.",
+    "Run durable tasks using the CLI and integrate message queues.",
+  ])(
+    "does not confuse runtime orchestration with deploying an application: %s",
+    (text) => {
+      expect(evidenceRelevant(text, deployment)).toBe(false);
+    },
+  );
+
+  it("distinguishes support-addon fees from core platform pricing", () => {
+    expect(
+      evidenceRelevant("Support plans start at $29 per month.", price),
+    ).toBe(false);
+    expect(evidenceRelevant("Support starts at $29 per month.", price)).toBe(
+      false,
+    );
+    expect(
+      evidenceRelevant("The Standard plan costs $29 per month.", price, {
+        section: "Customer support",
+      }),
+    ).toBe(false);
+    expect(
+      evidenceRelevant(
+        "Support plans start at $29 per month.",
+        criterion("Support pricing"),
+      ),
+    ).toBe(true);
+    expect(
+      evidenceRelevant(
+        "The web service costs $7 per month and includes community support.",
+        price,
+      ),
+    ).toBe(true);
+  });
+
+  it("does not infer the named product's pricing from a different product's prerequisite plan", () => {
+    const context = {
+      entityName: "Nimbus Functions",
+      entityUrl: "https://functions.nimbus.com/",
+      sourceUrl: "https://docs.nimbus.com/containers/pricing",
+      sourceTitle: "Containers pricing",
+      section: "Containers > Pricing",
+    };
+    expect(
+      evidenceRelevant(
+        "Containers are billed in 10 ms increments and require the Nimbus Functions paid plan, starting at $5 per month.",
+        price,
+        context,
+      ),
+    ).toBe(false);
+    expect(
+      evidenceRelevant(
+        "The Nimbus Functions paid plan starts at $5 per month.",
+        price,
+        {
+          ...context,
+          sourceUrl: "https://docs.nimbus.com/functions/pricing",
+          sourceTitle: "Functions pricing",
+          section: "Functions > Pricing",
+        },
+      ),
+    ).toBe(true);
+  });
+
+  it("uses the application question to distinguish a vendor's separate workflow service", () => {
+    const context = {
+      entityName: "Cedar",
+      sourceUrl: "https://cedar.com/docs/workflows",
+      sourceTitle: "Cedar Workflows",
+      section: "Workflows > Limits",
+      researchQuestion:
+        "Compare platforms for deploying a small public web app",
+      requirements: "Simple hosting for a web application",
+    };
+    expect(
+      evidenceRelevant("The workflow plan costs $5 per month.", price, context),
+    ).toBe(false);
+    expect(
+      evidenceRelevant(
+        "Each workflow execution has a maximum duration of 60 seconds.",
+        runtime,
+        context,
+      ),
+    ).toBe(false);
+    expect(
+      evidenceRelevant(
+        "Deploy your workflow using the CLI.",
+        deployment,
+        context,
+      ),
+    ).toBe(false);
+    expect(
+      evidenceRelevant(
+        "Each workflow execution has a maximum duration of 60 seconds.",
+        runtime,
+        {
+          ...context,
+          requirements:
+            "The app needs background workflows and durable execution",
+        },
+      ),
+    ).toBe(true);
+    expect(
+      evidenceRelevant(
+        "Connect your GitHub repository and deploy the selected branch.",
+        deployment,
+        {
+          ...context,
+          sourceUrl: "https://cedar.com/docs/deploy",
+          sourceTitle: "Deployment workflow",
+          section: "Git deployment workflow",
+        },
+      ),
+    ).toBe(true);
+  });
+
+  it("makes wrong-product and unrelated-number excerpts gaps while preserving an exact current limit", () => {
+    const markdown =
+      "# Cedar Workflows\n\n## Pricing\n\nThe Standard plan costs $5 per month.\n\n## Limits\n\nMaximum execution duration is 60 seconds.\n";
+    const context = {
+      entityName: "Cedar",
+      sourceUrl: "https://cedar.com/docs/workflows",
+      sourceTitle: "Cedar Workflows",
+      researchQuestion: "Choose hosting for a web app",
+    };
+    expect(excerptCandidates(markdown, price, context)).toEqual([]);
+    expect(excerptCandidates(markdown, runtime, context)).toEqual([]);
+    const supported =
+      "# Cedar Functions\n\n## Runtime limits\n\nThe maximum execution duration is 60 seconds.\n";
+    const excerpts = excerptCandidates(supported, runtime, {
+      ...context,
+      sourceUrl: "https://cedar.com/docs/functions",
+      sourceTitle: "Cedar Functions",
+    });
+    expect(excerpts).toHaveLength(1);
+    expect(supported.slice(excerpts[0].start, excerpts[0].end)).toBe(
+      excerpts[0].text,
+    );
+  });
+});
+
+describe("generic documentation criteria", () => {
+  it("uses the nearest criterion heading to retain an exact answer without repeated label words", () => {
+    const markdown =
+      "# Array.prototype.map()\n\n## Return value\n\nA new array with each element being the result of the callback function.\n\n## Other notes\n\nSee the related examples below.\n";
+    const excerpts = excerptCandidates(markdown, criterion("Return value"), {
+      entityName: "Array.map",
+      sourceUrl:
+        "https://developer.mozilla.org/en-US/docs/Web/JavaScript/Reference/Global_Objects/Array/map",
+      sourceTitle: "Array.prototype.map()",
+    });
+    expect(excerpts).toHaveLength(1);
+    expect(excerpts[0].text).toBe(
+      "A new array with each element being the result of the callback function.",
+    );
+    expect(markdown.slice(excerpts[0].start, excerpts[0].end)).toBe(
+      excerpts[0].text,
+    );
+    expect(
+      evidenceRelevant("Go back", criterion("Return value"), {
+        section: "Return value",
+      }),
+    ).toBe(false);
+  });
+
+  it("recognizes the words in documented camelCase callback identifiers", () => {
+    expect(
+      evidenceRelevant(
+        "The callbackFn is called once for each assigned array index.",
+        criterion("Callback meaning"),
+      ),
+    ).toBe(true);
+  });
+});
+
+describe("nested billable modules on a runtime pricing page", () => {
+  it("does not turn the Containers subsection of Workers pricing into base-runtime pricing", () => {
+    const markdown =
+      "# Workers Pricing\n\n## Standard pricing\n\nThe Workers Paid plan starts at $5 per month.\n\n## Containers\n\nContainers are billed in 10 ms increments and are included in the $5 Workers Paid plan.\n";
+    const context = {
+      entityName: "Cloudflare Workers",
+      sourceUrl: "https://developers.cloudflare.com/workers/platform/pricing",
+      sourceTitle: "Workers Pricing",
+      researchQuestion: "Compare platforms for hosting a small web app",
+    };
+    const excerpts = excerptCandidates(markdown, price, context);
+    expect(excerpts).toHaveLength(1);
+    expect(excerpts[0].text).toBe(
+      "The Workers Paid plan starts at $5 per month.",
+    );
+    expect(markdown.slice(excerpts[0].start, excerpts[0].end)).toBe(
+      excerpts[0].text,
+    );
+    expect(
+      evidenceRelevant(
+        "Containers are billed in 10 ms increments and included in the $5 Workers Paid plan.",
+        price,
+        { ...context, section: "Workers Pricing > Containers > Billing" },
+      ),
+    ).toBe(false);
+  });
+
+  it("generalizes to named function products and permits an explicitly requested container module", () => {
+    const text =
+      "Containers cost $0.10 per hour and require the Acme Functions paid plan.";
+    const context = {
+      entityName: "Acme Functions",
+      sourceUrl: "https://docs.acme.com/functions/pricing",
+      sourceTitle: "Functions pricing",
+      section: "Functions > Containers > Rates",
+    };
+    expect(evidenceRelevant(text, price, context)).toBe(false);
+    expect(
+      evidenceRelevant(text, price, {
+        ...context,
+        requirements: "Include the cost of running containers",
+      }),
+    ).toBe(true);
+    expect(
+      evidenceRelevant(text, criterion("Container pricing"), context),
+    ).toBe(true);
+    expect(
+      evidenceRelevant("Message queues cost $5 per month.", price, {
+        ...context,
+        section: "Functions > Message queues",
+        requirements: "Include database costs",
+      }),
+    ).toBe(false);
+  });
+
+  it("does not exclude container-based core hosting from a VPS or broad hosting entity", () => {
+    expect(
+      evidenceRelevant(
+        "Container hosting costs $3 per month for the shared instance.",
+        price,
+        {
+          entityName: "Fly.io",
+          sourceUrl: "https://fly.io/docs/about/pricing",
+          sourceTitle: "Fly.io pricing",
+          section: "Pricing > Containers",
+          researchQuestion: "Choose a host for a small web app",
+        },
+      ),
+    ).toBe(true);
+    expect(
+      evidenceRelevant("Container hosting costs $7 per month.", price, {
+        entityName: "Acme Hosting",
+        sourceUrl: "https://acme.com/pricing",
+        sourceTitle: "Acme Hosting",
+        section: "Pricing > Containers",
+      }),
+    ).toBe(true);
+  });
+});

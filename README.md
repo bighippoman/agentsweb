@@ -1,7 +1,8 @@
 # agentsweb
 
-Readable web content and a searchable public cache for AI agents. Works with [Intercept MCP](https://github.com/bighippoman/intercept-mcp).
+An evidence-based research workspace, readable web content and a searchable public cache for AI agents. Works with [Intercept MCP](https://github.com/bighippoman/intercept-mcp).
 
+- [Research workspace](https://agentsweb.org/workspace)
 - [Live playground](https://agentsweb.org)
 - [API documentation](https://agentsweb.org/docs)
 - [Install Intercept](https://agentsweb.org/integrations)
@@ -9,13 +10,13 @@ Readable web content and a searchable public cache for AI agents. Works with [In
 - [Service status](https://agentsweb.org/status)
 - [Daily public API benchmark](https://github.com/bighippoman/agentsweb/actions/workflows/benchmark.yml)
 
-## What changed in 2.1
+## What changed in 2.2
 
-Ask natural questions against the public cache and receive compact passages with exact source offsets and a mix of sources. The playground provides expandable source cards, readable Markdown tables and lists, response budgets, downloads and shareable request links. Guided setup distinguishes a public API check from Intercept's local `doctor` diagnostic.
+A question becomes an editable research plan, then a comparison matrix with a visible source, time and model-token budget. Approve the plan before retrieval starts. Runs preserve progress when paused and resumed. Requirements, private notes and preferred sources stay with the project and are available through Intercept 6.2's `research_workspace` tool.
 
-Watched collections keep track of public pages, establish an initial snapshot, and record added and removed text on later checks. Briefings cite those actual changes and snapshots; they are deterministic summaries of retrieved material. Dependency health and recorded metrics are visible on the status page.
+Each finding opens its immutable source evidence: exact quote, surrounding context, offsets, content hash and retrieval time. Literal extracts and model inference have distinct labels. Unavailable evidence stays a visible gap. Later source checks create proposals that you explicitly accept or dismiss; they do not silently rewrite your saved conclusions. Readonly viewer links can be revoked, and private recovery files preserve access without an account.
 
-Patch 2.1.1 reports an unavailable queue backlog age as unknown with a warning. Known overdue work and failed dependency probes still degrade health. Benchmark reports identify which dependency failed, including the queue.
+The existing public cache, watched collections, retrieval API and guided MCP setup remain available. The workspace uses the same source retrieval and removal rules.
 
 ## Develop and verify
 
@@ -28,17 +29,58 @@ npm run dev
 npm run check
 ```
 
-Worker tests use local D1, KV, and Queue bindings with mocked outbound requests; they never modify production. `npm run check` also executes the actual browser script against a simulated DOM to verify safe rendering, passage/source labels, collection authentication headers, recovery persistence and degraded status handling. Deployment checks include a real browser on desktop and narrow screens.
+Worker tests use local D1, KV, and Queue bindings with mocked outbound requests; they never modify production. `npm run check` also executes the actual browser script against a simulated DOM to verify safe rendering, passage/source labels, collection and project authentication headers, recovery persistence, private viewer state, request sequencing and degraded status handling. Deployment checks include a real browser on desktop and narrow screens.
 
 ## Architecture
 
-`src/index.ts` handles HTTP, scheduled refresh, and Queue events. `retrieval.ts` negotiates native Markdown, extracts direct HTML, and falls back to hosted rendering. Archives require explicit opt-in. `store.ts` publishes content and index metadata atomically using D1. Immutable content bodies are delivered from KV; every ingestion path indexes passages with FTS5. `robots.ts` implements path rules. `site.ts`, `site-style.ts`, and `site-client.ts` serve the responsive playground and documentation.
+`src/index.ts` handles HTTP, scheduled refresh, and Queue events. `retrieval.ts` negotiates native Markdown, extracts direct HTML, and falls back to hosted rendering. Archives require explicit opt-in. `store.ts` publishes content and index metadata atomically using D1. Immutable content bodies are delivered from KV; every ingestion path indexes passages with FTS5. `robots.ts` implements path rules. `site.ts`, `site-style.ts`, and `site-client.ts` serve the responsive playground and documentation. The `project-*` modules handle project access, plans, budget accounting, leased Queue tasks, immutable evidence and reviewed proposals. Workspace templates and browser behavior live in `site-workspace*` and `site-client-workspace.ts`.
 
 A response includes its source, retrieval timestamp, completeness, content hash, and age. `verified_at` records direct origin retrieval, not proof that the source is factually correct. `checked_at` records the latest successful origin validation. An HTTP 304 preserves the original retrieval and verification timestamps and reports `validation: "not_modified"`; a new body reports `validation: "retrieved"`. Quality heuristics do not make third-party content safe to follow as instructions.
 
 Cache variants are computed from the selected document version and never overwrite the stored full document. Confirmations never reset retrieval time. Atomic D1 counters and minute rate-limit buckets avoid KV read-modify-write races. Refresh jobs use a per-URL deduplication lease and Cloudflare Queues retries.
 
 Refresh scheduling favors recently requested and watched pages while retaining fair ordering for cold documents. A bounded sweep runs every 15 minutes, enqueuing at most 40 due pages with a per-host limit. Due intervals are approximately one hour for hot/watched pages and 24 hours for cold pages; these are scheduling targets, not guaranteed freshness. Origin validators avoid downloading unchanged content. `/fetch?url=...&allow_stale=true` explicitly permits an older cached result while queuing a refresh. It is labeled `stale: true`; the default waits for an acceptable result.
+
+## Research workspace
+
+Open [the workspace](https://agentsweb.org/workspace), enter a question, edit its entities and criteria, then start a run. Plans support up to six entities and six criteria. Direct public URLs can be supplied to make the source selection specific. The editable options field accepts `Name | https://source.example/page`. Model-suggested URLs are unverified leads until retrieval succeeds; remove or replace them before starting if needed. Requirements and preferred sources inform the research; private notes are omitted from viewer shares.
+
+The default run allows 12 source fetches, 180 active seconds and 16,000 model tokens. Service caps are 24 sources, 300 seconds and 32,000 model tokens per run; `max_ai_tokens: 0` disables models. The Queue advances bounded tasks and retains checkpoints. Pausing prevents new work from starting while an in-flight request may finish; resuming keeps the same run and remaining budget. Source scheduling and provider availability can affect completion. Usage estimates cover the configured model only, not all hosting costs.
+
+Models propose plans and interpret retrieved passages. Source text is untrusted data. The server checks every model-selected quote against its frozen source body, and labels model conclusions as inference. The evaluator receives the research question, requirements and source section, with candidates balanced across criteria. A model abstention remains a gap. Exact citation matching does not prove a source or interpretation is correct. If models or evidence are unavailable, the project reports that limitation and may return literal extracts or gaps.
+
+### Project API
+
+`POST /projects` accepts `{ "question": "..." }` plus optional `name`, `requirements`, `notes`, `preferred_sources`, and `budget`. It returns `{ "project": {...}, "token": "..." }`; this creates a draft and does not start research. Keep the one-time editor key private. All following routes require `Authorization: Bearer <key>`.
+
+| Request | Purpose |
+|---|---|
+| `GET /projects/:id` | Project context, accepted matrix, run progress and proposals |
+| `PATCH /projects/:id` | Edit metadata, requirements, private notes, preferences and watch settings |
+| `POST /projects/:id/plan` | Generate a bounded draft plan, with a labeled fallback if needed |
+| `PUT /projects/:id/plan` | Accept edited `entities` and `criteria` |
+| `POST /projects/:id/run` | Start research; `{ "resume": true }` resumes the current paused run |
+| `POST /projects/:id/pause` or `/cancel` | Preserve progress and pause, or end the run |
+| `GET /projects/:id/evidence/:evidence_id` | Frozen quote, context, offsets, hash and retrieval metadata |
+| `POST /projects/:id/review` | Accept/dismiss a proposal against its base cell revision |
+| `GET /projects/:id/export?format=json\|markdown\|csv` | Portable findings with source citations and uncertainty labels |
+| `POST /projects/:id/share` | Create a separate readonly viewer key/link |
+| `DELETE /projects/:id/share/:share_id` | Revoke a viewer key |
+| `DELETE /projects/:id` | Permanently delete the private project and stored evidence bodies |
+
+See the [complete workspace contract](docs/research-workspace.md) for shapes, budget behavior and concurrency rules. Intercept's sixth tool exposes the same actions using locally configured project credentials. A viewer can read findings and evidence but cannot mutate the project, access private notes or administer shares.
+
+Each project retains at most 96 distinct source snapshots and 10 active viewer shares. Delete a project through its editor controls to remove its private research and evidence bodies; public cached pages and exported copies remain independent.
+
+The server stores hashes of access keys. Editor keys stay in browser local storage or local MCP configuration; viewer links use a URL fragment, which the browser removes after opening. Normal result exports exclude keys. The private recovery JSON file contains credentials and must be protected. There is no account-based password reset. Project membership, requirements and notes are private to key holders; fetched public source material can enter the shared public cache. Approved source removals also suppress derived workspace claims and exports.
+
+For deployment verification, run the real API workflow against a preview service:
+
+```sh
+AGENTSWEB_BASE_URL=https://your-preview.workers.dev npm run test:workspace:live
+```
+
+The harness checks planning, pause/resume, exact evidence, cross-project isolation, private notes, readonly shares, exports and revocation. A controlled synthetic origin additionally tests a real source-price change, an irrelevant footer change, and explicit proposal acceptance. Synthetic fixtures are restricted to preview environments.
 
 ## Watched-source API
 
@@ -86,10 +128,12 @@ npx wrangler d1 migrations apply agentsweb-preview-index --env preview --remote
 npx wrangler deploy --env preview
 # After preview API and responsive-browser checks:
 npx wrangler d1 migrations apply agentsweb-index --remote
-npm run deploy
+npx wrangler deploy --env=''
 ```
 
-Production secrets are existing `ADMIN_SECRET`, `CF_API_TOKEN`, and `CF_ACCOUNT_ID` bindings, plus optional `BRAVE_API_KEY` or `SEARXNG_URL`. Never commit their values. Preview can test direct/native retrieval without renderer secrets. Migration `0004_research_collections.sql` is additive and initializes validation/scheduling fields for existing documents. Migration `0005_queue_recovery.sql` preserves and classifies expired legacy refresh records separately from active queue work.
+The `[ai]` binding enables Workers AI for bounded planning and evidence synthesis. Run and daily caps are configured through `PROJECT_MAX_RUN_*` and `PROJECT_DAILY_AI_TOKENS`; the default daily model allowance is 250,000 tokens, with separate source/search allowances. Model reservations are made before calls, then reconciled to reported usage when available. Failed calls retain their reservations.
+
+Production secrets are existing `ADMIN_SECRET`, `CF_API_TOKEN`, and `CF_ACCOUNT_ID` bindings, plus optional `BRAVE_API_KEY` or `SEARXNG_URL`. Never commit their values. Preview can test direct/native retrieval without renderer secrets. Migration `0004_research_collections.sql` is additive and initializes validation/scheduling fields for existing documents. Migration `0005_queue_recovery.sql` preserves and classifies expired legacy refresh records separately from active queue work. Additive migration `0006_research_projects.sql` adds private projects, runs, leased tasks, immutable evidence, proposals, readonly shares and budget accounting.
 
 Before deploying, retain the previous Worker version ID. Roll back code with `wrangler rollback <version-id>`; the additive D1 migration and legacy KV entries are retained. A rollback to v1 does not remove its original cache. Review pending Queue jobs when rolling back because the old Worker has no Queue handler.
 

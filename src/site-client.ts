@@ -1,5 +1,6 @@
 import { watchScript } from "./site-client-watch.js";
 import { statusScript } from "./site-client-status.js";
+import { workspaceScript } from "./site-client-workspace.js";
 
 export const siteScript = String.raw`
 (() => {
@@ -74,4 +75,4 @@ if ($('client-select')) {
   $('copy-config').addEventListener('click',() => copy(clients[select.value].config,$('copy-config')));
   $('test-public-api').addEventListener('click',async () => { const button = $('test-public-api'); button.disabled = true; message($('connection-status'),'Fetching a small public page…'); const controller = new AbortController(); const timer = setTimeout(() => controller.abort(),30000); try { const data = await api('/fetch?url=https%3A%2F%2Fexample.com&max_tokens=200',{signal:controller.signal}); if (!data.markdown) throw new Error('The API responded without readable content.'); message($('connection-status'),'Public API responded with readable content. Retrieved '+date(data.retrieved_at)+'. Your local MCP connection still needs the doctor and client checks.'); } catch (e) { message($('connection-status'),e.name === 'AbortError' ? 'The public API check timed out. Try again.' : e.message,true); } finally { clearTimeout(timer); button.disabled = false; } });
 }
-` + watchScript + statusScript + '\n})();';
+` + watchScript + statusScript + workspaceScript + '\n})();';
