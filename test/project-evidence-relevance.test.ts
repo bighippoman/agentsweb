@@ -360,6 +360,49 @@ describe("claim relations and application intent", () => {
 });
 
 describe("generic documentation criteria", () => {
+  it("keeps the direct MDN callback result in the top two using the description's linked heading", () => {
+    const markdown =
+      "# Array.prototype.map()\n\n## Parameters\n\nA value to use as `this` when executing `callbackFn`. See iterative methods.\n\n## [Return value](https://developer.mozilla.org/en-US/docs/Web/JavaScript/Reference/Global_Objects/Array/map#return_value)\n\nA new array with each element being the result of the callback function.\n\n## Examples\n\nThis example shows how to iterate through a collection of objects collected by `querySelectorAll()`, returning an array containing the values of all the selected `option` elements. Because `querySelectorAll()` returns a `NodeList`, which is an array-like object without the `map()` method, we use `Array.prototype.map.call()`, passing `elems` as the `this` value and the callback as the second argument.\n";
+    const excerpts = excerptCandidates(
+      markdown,
+      criterion(
+        "Callback meaning",
+        "How the callback return value affects the resulting array.",
+      ),
+    );
+    const direct =
+      "A new array with each element being the result of the callback function.";
+    expect(
+      excerpts.slice(0, 2).some((excerpt) => excerpt.text === direct),
+    ).toBe(true);
+    expect(excerpts[0].text).toBe(direct);
+    expect(markdown.slice(excerpts[0].start, excerpts[0].end)).toBe(direct);
+    expect(
+      excerpts.some((excerpt) => excerpt.section.endsWith("Examples")),
+    ).toBe(true);
+  });
+  it.each(["Description", "Examples", "Return policy"])(
+    "does not give a description-heading bonus to generic or partially matched heading %s",
+    (heading) => {
+      const body =
+        "The callback function produces a value for an array element.";
+      const requested = criterion(
+        "Callback meaning",
+        "Description and examples of how the callback return value affects the resulting array.",
+      );
+      const baseline = excerptCandidates(
+        "# Array.map\n\n" + body,
+        requested,
+      )[0];
+      const candidate = excerptCandidates(
+        "# Array.map\n\n## " + heading + "\n\n" + body,
+        requested,
+      )[0];
+      // An incidental heading may match one normal query term, but it must not
+      // receive the stronger bonus intended for a complete specific heading.
+      expect(candidate.score - baseline.score).toBeLessThan(8);
+    },
+  );
   it("ranks the matching Return value heading above incidental callback keywords", () => {
     const markdown =
       "# Array.prototype.map()\n\n## Parameters\n\nThe callback function receives a value and may return a value for each item. This return value is passed to the surrounding method.\n\n## Return value\n\nA new array containing the transformed elements.\n";

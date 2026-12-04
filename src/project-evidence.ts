@@ -607,6 +607,21 @@ export function excerptCandidates(
         );
         const headingTerms = queryTerms(criterion.name),
           nearestHeading = headings.filter(Boolean).at(-1) ?? "";
+        const visibleHeading = nearestHeading.replace(
+          /\[([^\]]+)\]\([^)]+\)/g,
+          "$1",
+        );
+        const descriptionHeadingTerms = queryTerms(visibleHeading).filter(
+          (term) =>
+            !/^(?:overview|description|examples?|notes?|details?|introduction|reference)$/.test(
+              term,
+            ),
+        );
+        const directDescriptionHeading =
+          descriptionHeadingTerms.length >= 2 &&
+          descriptionHeadingTerms.every((term) =>
+            containsTerm(criterion.description, term),
+          );
         const directGenericHeading =
           !/pric|cost|budget|billing|runtime|execution|cpu|memory|concurrency|timeout|deploy|workflow/i.test(
             criterion.name,
@@ -618,7 +633,8 @@ export function excerptCandidates(
           start: blockStart,
           end,
           section,
-          score: score + (directGenericHeading ? 8 : 0),
+          score:
+            score + (directGenericHeading || directDescriptionHeading ? 8 : 0),
         });
       }
       blockStart = Math.max(end, blockStart + 1);
