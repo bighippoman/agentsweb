@@ -1,0 +1,59 @@
+import { mkdir, writeFile, appendFile } from 'node:fs/promises';
+import { dirname, resolve } from 'node:path';
+
+const base = new URL(process.env.AGENTSWEB_BASE_URL || 'https://agentsweb.org');
+if (!['http:', 'https:'].includes(base.protocol) || base.username || base.password || base.search || base.hash) throw new Error('Use a plain HTTP(S) benchmark base URL');
+const output = resolve(process.argv[2] || 'benchmark-results.json');
+const checks = [];
+const fixtures = [
+  { name: 'React state reference', url: 'https://react.dev/reference/react/useState', query: 'What does React useState do?', term: 'useState' },
+  { name: 'Python control flow', url: 'https://docs.python.org/3/tutorial/controlflow.html', query: 'How do Python for loops work?', term: 'for' },
+  { name: 'MDN Array.map', url: 'https://developer.mozilla.org/en-US/docs/Web/JavaScript/Reference/Global_Objects/Array/map', query: 'How does Array map work?', term: 'map' },
+];
+async function request(path, params = {}) {
+  const url = new URL(path, base);
+  Object.entries(params).forEach(([key, value]) => url.searchParams.set(key, String(value)));
+  const response = await fetch(url, { signal: AbortSignal.timeout(40000), headers: { Accept: 'application/json' } });
+  if (!response.ok) throw new Error(`HTTP ${response.status}`);
+  return response.json();
+}
+async function check(name, run) {
+  const start = Date.now();
+  try {
+    const assertions = await run();
+    checks.push({ name, status: Object.values(assertions).every(Boolean) ? 'pass' : 'fail', latency_ms: Date.now() - start, assertions });
+  } catch { checks.push({ name, status: 'unavailable', latency_ms: Date.now() - start, reason: 'Public API request failed or exceeded its deadline' }); }
+}
+await check('Real dependency health', async () => {
+  const data = await request('/health');
+  return { healthy: data.status === 'ok', d1: data.dependencies?.d1?.ok === true, kv: data.dependencies?.kv?.ok === true };
+});
+for (const fixture of fixtures) {
+  await check(`${fixture.name}: retrieval`, async () => {
+    const data = await request('/fetch', { url: fixture.url });
+    return { readable: data.markdown?.length > 1000, expectedContent: data.markdown?.toLowerCase().includes(fixture.term.toLowerCase()) === true, evidence: !!data.content_hash && !!data.retrieved_at && !!data.checked_at, live: data.source_kind === 'live' };
+  });
+  await check(`${fixture.name}: natural question and citations`, async () => {
+    const data = await request('/ask', { q: fixture.query, count: 5 });
+    const results = data.results || [];
+    const source = results.find(r => r.url === fixture.url && r.text?.toLowerCase().includes(fixture.term.toLowerCase()));
+    let exact = false;
+    if (source) {
+      const doc = await request('/', { url: source.url });
+      exact = doc.markdown?.slice(source.start, source.end) === source.text;
+    }
+    return { nonempty: results.length > 0, relevantSource: !!source, exactCitation: exact, compact: results.every(r => r.text?.length <= 1600), diversePassages: new Set(results.map(r => `${r.url}:${r.start}:${r.end}`)).size === results.length };
+  });
+}
+await check('Operational metrics', async () => {
+  const data = await request('/status-data');
+  return { timestamp: !!data.checked_at, requests: Number.isFinite(data.metrics?.requests), errors: Number.isFinite(data.metrics?.errors), latency: Number.isFinite(data.metrics?.avg_latency_ms), queue: Number.isFinite(data.metrics?.pending_jobs) };
+});
+const passed = checks.filter(c => c.status === 'pass').length;
+const report = { checked_at: new Date().toISOString(), base_url: base.origin, sample: 'Three public documentation fixtures and operational probes; small sample, not a universal quality claim', passed, total: checks.length, checks };
+await mkdir(dirname(output), { recursive: true });
+await writeFile(output, JSON.stringify(report, null, 2) + '\n');
+const summary = `## Public API benchmark\n\n${passed}/${checks.length} checks passed against ${base.origin}. This dated sample measures expected content, natural questions, exact citations and dependency health.\n\n| Check | Result | Latency |\n|---|---|---|\n${checks.map(c => `| ${c.name} | ${c.status} | ${c.latency_ms} ms |`).join('\n')}\n`;
+console.log(summary);
+if (process.env.GITHUB_STEP_SUMMARY) await appendFile(process.env.GITHUB_STEP_SUMMARY, summary);
+process.exitCode = passed === checks.length ? 0 : 1;

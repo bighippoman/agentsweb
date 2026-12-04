@@ -67,9 +67,87 @@ export function passages(markdown: string, url: string): Passage[] {
   return result;
 }
 
-export function ftsQuery(query: string): string {
-  const words = query.match(/[\p{L}\p{N}_]{2,}/gu)?.slice(0, 16) ?? [];
-  return words.map((w) => `"${w}"`).join(" AND ");
+const QUERY_STOPWORDS = new Set(
+  "a an and are as at be been by can could did do does for from had has have how i in into is it its me my of on or our should so than that the their them then there these they this those to use using was we were what when where which who why will with would you your please explain tell about".split(
+    " ",
+  ),
+);
+
+export function queryTerms(query: string): string[] {
+  const words = [
+    ...new Set(
+      (query.toLowerCase().match(/[\p{L}\p{N}_]{2,}/gu) ?? []).slice(0, 32),
+    ),
+  ];
+  return words.filter((word) => !QUERY_STOPWORDS.has(word)).slice(0, 12);
+}
+
+export function ftsQuery(query: string, relaxed = false): string {
+  return queryTerms(query)
+    .map((w) => `"${w}"`)
+    .join(relaxed ? " OR " : " AND ");
+}
+
+/** Select one compact exact substring around the densest query evidence. */
+export function compactPassage(
+  passage: Passage,
+  query: string,
+  budget = 900,
+): Passage {
+  const text = passage.text;
+  if (text.length <= budget) return passage;
+  const terms = queryTerms(query);
+  const lower = text.toLowerCase();
+  const candidates = new Set<number>([0]);
+  for (const term of terms) {
+    let at = lower.indexOf(term),
+      count = 0;
+    while (at >= 0 && count++ < 32) {
+      candidates.add(Math.max(0, at - 160));
+      at = lower.indexOf(term, at + term.length);
+    }
+  }
+  let best = 0,
+    score = -1;
+  for (const start of candidates) {
+    const window = lower.slice(start, start + budget);
+    const covered = terms.filter((term) => window.includes(term)).length;
+    const hits = terms.reduce(
+      (sum, term) => sum + Math.min(5, window.split(term).length - 1),
+      0,
+    );
+    const value = covered * 20 + hits;
+    if (value > score) {
+      best = start;
+      score = value;
+    }
+  }
+  let start = best,
+    end = Math.min(text.length, best + budget);
+  if (start > 0) {
+    const boundary = text.indexOf(" ", start);
+    if (boundary >= start && boundary < start + 60) start = boundary + 1;
+  }
+  if (end < text.length) {
+    const boundary = text.lastIndexOf(" ", end);
+    if (boundary > end - 80) end = boundary;
+  }
+  const window = text.slice(start, end);
+  const excerpt = window.trim();
+  start += window.length - window.trimStart().length;
+  const exactStart = passage.start + start;
+  const quote = excerpt
+    .replace(/^#+\s+/gm, "")
+    .replace(/[*`_\[\]]/g, "")
+    .replace(/\s+/g, " ")
+    .slice(0, 100);
+  return {
+    ...passage,
+    text: excerpt,
+    start: exactStart,
+    end: exactStart + excerpt.length,
+    citation_url: `${passage.url.split("#")[0]}#:~:text=${encodeURIComponent(quote)}`,
+  };
 }
 
 export function selectSection(markdown: string, query: string): string | null {

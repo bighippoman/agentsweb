@@ -1,6 +1,6 @@
 {
   "name": "agentsweb",
-  "version": "2.0.0",
+  "version": "2.1.0",
   "private": true,
   "scripts": {
     "dev": "wrangler dev",
@@ -8,7 +8,9 @@
     "predeploy": "npm run check",
     "deploy": "wrangler deploy",
     "test": "vitest run",
-    "check": "npm run typecheck && npm test"
+    "check": "npm run typecheck && npm test && npm run test:ui",
+    "benchmark": "node scripts/benchmark.mjs",
+    "test:ui": "node scripts/check-site-ui.mjs"
   },
   "devDependencies": {
     "@cloudflare/vitest-plugin": "^1.5.0",
