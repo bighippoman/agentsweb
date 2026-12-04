@@ -495,6 +495,7 @@ describe("private research workspace", () => {
   it("rejects changed signs, thousands prefixes and mismatched units in model claims", () => {
     for (const [claim, quote] of [
       ["$12 per month", "$12,000 per month"],
+      ["$12", "$12.50"],
       ["-12%", "12%"],
       ["20 TB", "20 MB"],
       ["12%", "-12%"],
@@ -506,6 +507,14 @@ describe("private research workspace", () => {
         "The price is $12,000 per month.",
       ]),
     ).toBe(true);
+    for (const text of [
+      "Includes 5 projects.",
+      "Maximum duration is 60 seconds.",
+      "Memory is 128 MB.",
+      "Costs $12.",
+      "Uses 10.5 seconds.",
+    ])
+      expect(numericClaimsSupported(text, [text])).toBe(true);
   });
   it("creates an editable draft without researching and enforces capability boundaries", async () => {
     const a = await create(),
@@ -921,6 +930,82 @@ describe("private research workspace", () => {
     expect(
       numericClaimsSupported("Costs $12 per month", ["Costs $12 per month"]),
     ).toBe(true);
+  });
+  it("accepts a realistic positive two-by-two model comparison with exact evidence", async () => {
+    let synthesisCalls = 0;
+    const ai = {
+      ...bindings,
+      AI: {
+        run: async (_model: string, input: any) => {
+          synthesisCalls++;
+          const data = JSON.parse(input.messages[1].content);
+          const price = data.entity === "Cedar" ? 10 : 20;
+          const projects = data.entity === "Cedar" ? 5 : 10;
+          const response = {
+            findings: data.criteria.map((criterion: any) => {
+              const candidate = data.candidates.find(
+                (c: any) => c.criterion_id === criterion.id,
+              );
+              const quote = candidate.quote.slice(
+                0,
+                candidate.quote.indexOf(".") + 1,
+              );
+              return {
+                criterion_id: criterion.id,
+                value:
+                  criterion.name === "Monthly price"
+                    ? `The Standard subscription costs $${price} per month.`
+                    : `The Standard subscription includes ${projects} projects.`,
+                quotes: [{ candidate_id: candidate.candidate_id, quote }],
+              };
+            }),
+          };
+          return {
+            response:
+              data.entity === "Cedar" ? response : JSON.stringify(response),
+            usage: { prompt_tokens: 180, completion_tokens: 120 },
+          };
+        },
+      },
+    } as Env;
+    const project = await create(ai, {
+      max_sources: 4,
+      max_seconds: 180,
+      max_ai_tokens: 16000,
+    });
+    await plan(project, ai);
+    const result = await run(project, { force_refresh: true }, ai);
+    expect(synthesisCalls).toBe(2);
+    expect(result.run.status).toBe("completed");
+    expect(result.cells).toHaveLength(4);
+    expect(result.cells.map((cell: any) => cell.value).sort()).toEqual(
+      [
+        "The Standard subscription costs $10 per month.",
+        "The Standard subscription costs $20 per month.",
+        "The Standard subscription includes 5 projects.",
+        "The Standard subscription includes 10 projects.",
+      ].sort(),
+    );
+    for (const cell of result.cells) {
+      expect(cell.status).toBe("inference");
+      expect(cell.method).toBe("model");
+      expect(cell.evidence_ids).toHaveLength(1);
+      const evidence = await (
+        await request(
+          `/projects/${project.id}/evidence/${cell.evidence_ids[0]}`,
+          "GET",
+          undefined,
+          project.token,
+          ai,
+        )
+      ).json<any>();
+      expect(evidence.available).toBe(true);
+      const original = markdown(
+        evidence.url.includes("cedar") ? "Cedar" : "Harbor",
+      );
+      expect(original.slice(evidence.start, evidence.end)).toBe(evidence.quote);
+      expect(evidence.quote.endsWith(".")).toBe(true);
+    }
   });
   it("rejects model values and quoted subsets that do not answer the criterion", async () => {
     let synthesisCalls = 0;

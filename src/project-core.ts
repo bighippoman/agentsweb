@@ -353,7 +353,7 @@ export async function runView(env: Env, run: RunRow | null) {
       ).toFixed(6),
     ),
     cost_note:
-      "Estimate from reported generation tokens; not a bill. Unreported usage and reranking charges may be additional.",
+      "Estimate from reported generation tokens; not a bill. Unreported model usage may be additional.",
     phases: tasks.results,
     ...(run.error ? { error: run.error } : {}),
     started_at: iso(run.started_at),

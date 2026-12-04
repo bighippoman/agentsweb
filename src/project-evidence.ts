@@ -567,7 +567,7 @@ export function numericClaimsSupported(
         `(?<![\\p{L}\\p{N}.,+\\-])${claim
           .toLowerCase()
           .replace(/\s+/g, " ")
-          .replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}(?![\\p{L}\\p{N}.,])`,
+          .replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}(?![\\p{L}\\p{N}]|[.,]\\d)`,
         "u",
       ).test(source),
     )

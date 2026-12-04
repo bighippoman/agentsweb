@@ -72,6 +72,7 @@ const criteria = fixture ? [
   { id: crypto.randomUUID(), name: 'Callback meaning', description: 'How the callback return value affects the resulting array.' },
 ];
 let initial, oldEvidence;
+let researchDiagnostics;
 try {
   if (fixture && fixtureConfig) {
     await check('Reset the controlled origin to its declared baseline', async () => {
@@ -105,8 +106,19 @@ try {
     const resumed = (await request(`${prefix()}/run`, { method: 'POST', expect: [202], body: { resume: true } })).data.run;
     assert(started.id === resumed.id, 'Resume replaced the original run and its budget');
     initial = await completedRun();
+    researchDiagnostics = {
+      run_status: initial.run.status,
+      model_tokens_used: initial.run.model_tokens_used,
+      cells: (initial.cells || []).map(cell => ({
+        entity: initial.entities.find(entity => entity.id === cell.entity_id)?.name,
+        criterion: initial.criteria.find(criterion => criterion.id === cell.criterion_id)?.name,
+        status: cell.status,
+        method: cell.method,
+        evidence_count: cell.evidence_ids?.length || 0,
+      })),
+    };
     assert(initial.cells?.length === 4, 'Comparison must contain all four cells');
-    assert(initial.cells.every(c => c.evidence_ids?.length > 0 && c.value && !['empty', 'unavailable'].includes(c.status)), 'A controlled comparison cell lacks evidence');
+    assert(initial.cells.every(c => c.evidence_ids?.length > 0 && c.value && !['empty', 'unavailable'].includes(c.status)), 'A controlled comparison cell lacks evidence: ' + researchDiagnostics.cells.filter(cell => !cell.evidence_count).map(cell => `${cell.entity}/${cell.criterion} (${cell.status}, ${cell.method})`).join('; '));
     if (fixture) {
       const cedar = initial.entities.find(entity => entity.name === 'Cedar');
       const price = initial.criteria.find(criterion => criterion.name === 'Monthly price');
@@ -183,7 +195,7 @@ try {
     await request(`${prefix()}/pause`, { method: 'POST', body: {}, expect: [200, 409] }).catch(() => {});
     await request(prefix(), { method: 'DELETE' }).catch(() => {});
   }
-  const report = { checked_at: new Date().toISOString(), base_url: base.origin, source_mode: fixture ? 'controlled synthetic preview fixtures' : 'live public documentation', passed: checks.filter(c => c.status === 'pass').length, total: checks.length, rate_limit_waits: rateLimitWaits, checks };
+  const report = { checked_at: new Date().toISOString(), base_url: base.origin, source_mode: fixture ? 'controlled synthetic preview fixtures' : 'live public documentation', passed: checks.filter(c => c.status === 'pass').length, total: checks.length, rate_limit_waits: rateLimitWaits, research_diagnostics: researchDiagnostics, checks };
   await mkdir(dirname(output), { recursive: true });
   await writeFile(output, JSON.stringify(report, null, 2) + '\n');
   console.log(JSON.stringify(report, null, 2));

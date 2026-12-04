@@ -487,10 +487,11 @@ assert.equal(projectCalls.some((call) => call.url.includes(editorKey) || call.ur
 
 const viewerCalls = [];
 let sharedAccessRevoked = false;
+let sharedAccessStatus = 403;
 const viewerOnlyFetch = async (url, options = {}) => {
   viewerCalls.push({ url, method: options.method || "GET", authorization: options.headers.Authorization });
   assert.equal(options.headers.Authorization, "Bearer " + viewerKey);
-  if (sharedAccessRevoked) return new Response(JSON.stringify({ error: "Shared link no longer grants access" }), { status: 403 });
+  if (sharedAccessRevoked) return new Response(JSON.stringify({ error: "Project capability required" }), { status: sharedAccessStatus });
   if (url.endsWith("/export?format=json")) return json({ id: projectId, name: projectFixture.name, cells: projectFixture.cells });
   if (url.includes("/evidence/")) return json(evidenceFixture);
   return json({ ...projectFixture, access: "viewer", shares: undefined });
@@ -553,9 +554,27 @@ sharedAccessRevoked = true;
 const deniedViewer = reloadSharedView();
 await settle();
 assert.equal(deniedViewer.document.getElementById("project-editor").hidden, true);
-assert.match(deniedViewer.document.getElementById("workspace-status").textContent, /Shared link no longer grants access/);
+assert.equal(deniedViewer.document.getElementById("workspace-status").textContent, "This shared link is no longer available. Ask the owner for a new link.");
 assert.equal(deniedViewer.session.get("agentsweb.viewer." + projectId), viewerKey);
+assert.equal(deniedViewer.document.getElementById("project-picker").value, "");
+sharedAccessStatus = 401;
+const unauthorizedViewer = reloadSharedView();
+await settle();
+assert.equal(unauthorizedViewer.document.getElementById("workspace-status").textContent, "This shared link is no longer available. Ask the owner for a new link.");
+assert.equal(unauthorizedViewer.document.getElementById("project-editor").hidden, true);
+sharedAccessStatus = 403;
 assert.equal(viewerCalls.every((call) => call.authorization === "Bearer " + viewerKey), true);
+const deniedEditor = browser(workspacePage, async (url, options = {}) => {
+  assert.equal(options.headers.Authorization, "Bearer " + editorKey);
+  return new Response(JSON.stringify({ error: "Project capability required" }), { status: 401 });
+});
+deniedEditor.store.set("agentsweb.projects.v1", research.store.get("agentsweb.projects.v1"));
+deniedEditor.context.location = new URL("https://agentsweb.org/workspace?project=" + projectId);
+vm.runInContext(siteScript, deniedEditor.context);
+await settle();
+assert.equal(deniedEditor.document.getElementById("project-editor").hidden, true);
+assert.match(deniedEditor.document.getElementById("workspace-status").textContent, /Import a private recovery file with a valid editor key/);
+assert.equal(JSON.parse(deniedEditor.store.get("agentsweb.projects.v1"))[0].token, editorKey);
 const noSession = browser(workspacePage, async () => { throw new Error("A lost viewer session must not send the editor key automatically"); });
 noSession.store.set("agentsweb.projects.v1", viewer.store.get("agentsweb.projects.v1"));
 noSession.context.location = new URL(viewer.context.location.href);

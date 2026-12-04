@@ -2,9 +2,27 @@ import { env } from "cloudflare:test";
 import { describe, it, expect, vi } from "vitest";
 import type { Env } from "../src/types";
 import { createProject, projectRow } from "../src/project-core";
-import { draftPlan, modelObject } from "../src/project-model";
+import {
+  draftPlan,
+  findingsSchema,
+  FINDINGS_SCHEMA,
+  modelObject,
+} from "../src/project-model";
 
 describe("research model response boundaries", () => {
+  it("constrains finding IDs to the accepted criteria while preserving abstention", () => {
+    const ids = [crypto.randomUUID(), crypto.randomUUID()];
+    const schema = findingsSchema(ids);
+    expect(schema.properties.findings.items.properties.criterion_id).toEqual({
+      type: "string",
+      enum: ids,
+    });
+    expect(schema.properties.findings).not.toHaveProperty("minItems");
+    expect(schema.properties.findings.items.properties.quotes.minItems).toBe(1);
+    expect(
+      FINDINGS_SCHEMA.properties.findings.items.properties.criterion_id,
+    ).not.toHaveProperty("enum");
+  });
   it("accepts object and serialized JSON responses and rejects malformed data", () => {
     expect(modelObject({ response: { findings: [] } })).toEqual({
       findings: [],

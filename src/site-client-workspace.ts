@@ -38,7 +38,8 @@ if ($('research-workspace')) {
       if (!quiet) say(data.access === 'viewer' ? 'Read-only shared project. Private notes and editing controls are excluded.' : 'Project updated. Every supported finding has evidence you can inspect.');
     } catch(error) {
       if (current !== generation || read !== snapshotRequest) return;
-      say(readableError(error),true); if (!project) $('project-welcome').hidden = false;
+      const denied = error.status === 401 || error.status === 403;
+      say(denied ? credential.access === 'viewer' ? 'This shared link is no longer available. Ask the owner for a new link.' : 'This saved key cannot open the project. Import a private recovery file with a valid editor key, or choose another saved project.' : readableError(error),true); if (!project) $('project-welcome').hidden = false;
     } finally {
       if (pollBusy === read) pollBusy = null;
       if (current === generation && read === snapshotRequest) schedulePoll();
