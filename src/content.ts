@@ -74,17 +74,43 @@ const QUERY_STOPWORDS = new Set(
 );
 
 export function queryTerms(query: string): string[] {
+  // Question wording is not necessarily source wording. Keep meaningful work
+  // queries ("the future of work"), but discard the final verb in "How ... work?".
+  const asksHowItWorks = /^\s*how\b[\s\S]*\bworks?(?:\s+(?:in|with|on)\s+[\p{L}\p{N}_.+#-]+(?:\s+[\p{L}\p{N}_.+#-]+){0,2})?\s*[?!.]*\s*$/iu.test(query);
+  const technical = new Set<string>();
+  for (const match of query.toLowerCase().matchAll(/\b(for)\s+(?:loops?|statements?|each|comprehensions?)\b|\b(in|is|and|or|not)\s+operators?\b|\b(with|from|return|import)\s+(?:statements?|clauses?|keywords?)\b/g)) {
+    technical.add(match[1] ?? match[2] ?? match[3]);
+  }
+  for (const match of query.matchAll(/`([^`]+)`/g)) {
+    for (const word of match[1].toLowerCase().match(/[\p{L}\p{N}_]{2,}/gu) ?? []) technical.add(word);
+  }
   const words = [
     ...new Set(
       (query.toLowerCase().match(/[\p{L}\p{N}_]{2,}/gu) ?? []).slice(0, 32),
     ),
   ];
-  return words.filter((word) => !QUERY_STOPWORDS.has(word)).slice(0, 12);
+  return words.filter((word) =>
+    (technical.has(word) || !QUERY_STOPWORDS.has(word)) &&
+    !(asksHowItWorks && /^(work|works)$/.test(word))
+  ).slice(0, 12);
+}
+
+// The existing unicode61 index does not stem plurals. Expand query-side only,
+// keeping exact token matching ("loop" must not match "loopback").
+function termVariants(term: string): string[] {
+  let singular = term;
+  if (term.length > 4 && term.endsWith('ies')) singular = term.slice(0, -3) + 'y';
+  else if (term.length > 4 && /(?:ches|shes|xes|zes|sses)$/.test(term)) singular = term.slice(0, -2);
+  else if (term.length > 4 && term.endsWith('s') && !/(?:ss|us|is)$/.test(term)) singular = term.slice(0, -1);
+  return singular === term ? [term] : [term, singular];
 }
 
 export function ftsQuery(query: string, relaxed = false): string {
   return queryTerms(query)
-    .map((w) => `"${w}"`)
+    .map((word) => {
+      const variants = termVariants(word).map((value) => `"${value}"`);
+      return variants.length === 1 ? variants[0] : `(${variants.join(' OR ')})`;
+    })
     .join(relaxed ? " OR " : " AND ");
 }
 
@@ -96,10 +122,10 @@ export function compactPassage(
 ): Passage {
   const text = passage.text;
   if (text.length <= budget) return passage;
-  const terms = queryTerms(query);
+  const terms = queryTerms(query).map(termVariants);
   const lower = text.toLowerCase();
   const candidates = new Set<number>([0]);
-  for (const term of terms) {
+  for (const term of terms.flat()) {
     let at = lower.indexOf(term),
       count = 0;
     while (at >= 0 && count++ < 32) {
@@ -111,9 +137,9 @@ export function compactPassage(
     score = -1;
   for (const start of candidates) {
     const window = lower.slice(start, start + budget);
-    const covered = terms.filter((term) => window.includes(term)).length;
+    const covered = terms.filter((variants) => variants.some(term => window.includes(term))).length;
     const hits = terms.reduce(
-      (sum, term) => sum + Math.min(5, window.split(term).length - 1),
+      (sum, variants) => sum + Math.min(5, Math.max(...variants.map(term => window.split(term).length - 1))),
       0,
     );
     const value = covered * 20 + hits;

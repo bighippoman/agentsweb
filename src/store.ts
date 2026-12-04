@@ -178,12 +178,33 @@ export async function ingest(
 
 export async function queueRefresh(env: Env, raw: string): Promise<boolean> {
   const url = normalizeUrl(raw);
-  if (await removal(env, url)) return false;
+  const removed = await removal(env, url);
+  if (removed) {
+    // A removal resolves the recovery decision without sending another fetch.
+    await env.DB.prepare(
+      "UPDATE jobs SET status='failed',updated_at=?,last_error=? WHERE url=?",
+    )
+      .bind(Date.now(), `Verification cancelled: ${removed}`, url)
+      .run();
+    return false;
+  }
   const now = Date.now();
   const claimed = await env.DB.prepare(
-    "INSERT INTO jobs(url,queued_at,updated_at,status,attempts) VALUES(?,?,?,'pending',0) ON CONFLICT(url) DO UPDATE SET queued_at=excluded.queued_at,updated_at=excluded.updated_at,status='pending',attempts=0,last_error=NULL WHERE (jobs.status IN ('complete','failed') AND COALESCE(jobs.updated_at,jobs.queued_at)<?) OR (jobs.status IN ('pending','retrying') AND jobs.queued_at<?) RETURNING url",
+    `INSERT INTO jobs(url,queued_at,updated_at,status,attempts,first_queued_at,host) VALUES(?,?,?,'pending',0,?,?)
+      ON CONFLICT(url) DO UPDATE SET queued_at=excluded.queued_at,updated_at=excluded.updated_at,status='pending',attempts=0,last_error=NULL,
+      first_queued_at=CASE WHEN jobs.status IN ('complete','failed') OR jobs.first_queued_at IS NULL THEN excluded.first_queued_at ELSE jobs.first_queued_at END,host=excluded.host
+      WHERE jobs.status='recovery_required' OR (jobs.status IN ('complete','failed') AND COALESCE(jobs.updated_at,jobs.queued_at)<?)
+      OR (jobs.status IN ('pending','retrying') AND jobs.queued_at<?) RETURNING url`,
   )
-    .bind(url, now, now, now - 60_000, now - 15 * 60_000)
+    .bind(
+      url,
+      now,
+      now,
+      now,
+      new URL(url).hostname,
+      now - 60_000,
+      now - 15 * 60_000,
+    )
     .first();
   if (!claimed) return false;
   try {
@@ -195,8 +216,10 @@ export async function queueRefresh(env: Env, raw: string): Promise<boolean> {
     await env.REVALIDATE.send({ url });
     return true;
   } catch (error) {
-    await env.DB.prepare("DELETE FROM jobs WHERE url=? AND queued_at=?")
-      .bind(url, now)
+    await env.DB.prepare(
+      "UPDATE jobs SET status='recovery_required',last_error='Queue delivery could not be confirmed',recovery_reason=COALESCE(recovery_reason,'Queue delivery could not be confirmed'),updated_at=? WHERE url=? AND queued_at=?",
+    )
+      .bind(Date.now(), url, now)
       .run();
     throw error;
   }
@@ -486,6 +509,15 @@ export async function refreshFailed(
 
 export async function scheduleRefresh(env: Env): Promise<number> {
   const now = Date.now();
+  // Also catches legacy leases which were still recent when migration ran.
+  // Never reclassify new pending jobs: they have an updated_at timestamp.
+  await env.DB.prepare(
+    `UPDATE jobs SET status='recovery_required',last_error='Legacy verification lease expired; delivery outcome unknown',
+    recovery_reason='Legacy verification lease expired; delivery outcome unknown',legacy_queued_at=queued_at,first_queued_at=NULL
+    WHERE status='pending' AND updated_at IS NULL AND queued_at<?`,
+  )
+    .bind(now - 15 * 60_000)
+    .run();
   const [docs, missing, leases] = await Promise.all([
     env.DB.prepare(
       `SELECT url,due FROM (SELECT url,COALESCE(next_refresh_at,checked_at+86400000,retrieved_at+86400000) AS due,
@@ -502,7 +534,10 @@ export async function scheduleRefresh(env: Env): Promise<number> {
       .bind(now, now)
       .all<{ url: string; due: number }>(),
     env.DB.prepare(
-      "SELECT url,queued_at AS due FROM jobs WHERE status IN ('pending','retrying') AND queued_at<? ORDER BY queued_at LIMIT 80",
+      `SELECT url,due FROM (SELECT url,COALESCE(legacy_queued_at,first_queued_at,queued_at) AS due,
+        ROW_NUMBER() OVER(PARTITION BY COALESCE(host,substr(url,instr(url,'://')+3,instr(substr(url,instr(url,'://')+3),'/')-1)) ORDER BY COALESCE(legacy_queued_at,first_queued_at,queued_at)) AS host_rank
+        FROM jobs WHERE status='recovery_required' OR (status IN ('pending','retrying') AND queued_at<?))
+        WHERE host_rank<=4 ORDER BY due LIMIT 160`,
     )
       .bind(now - 15 * 60_000)
       .all<{ url: string; due: number }>(),

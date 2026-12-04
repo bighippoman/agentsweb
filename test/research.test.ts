@@ -33,6 +33,7 @@ const sent: string[] = [];
 const testEnv = {
   ...env,
   REVALIDATE: {
+    metrics: async () => ({ backlogCount: 0, backlogBytes: 0 }),
     send: async ({ url }: { url: string }) => {
       sent.push(url);
     },

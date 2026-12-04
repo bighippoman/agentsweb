@@ -155,5 +155,36 @@ await settle();
 assert.match(dashboard.document.getElementById("service-status-title").textContent, /degraded/);
 assert.equal(dashboard.document.querySelectorAll("#dependency-status article").length, 3);
 assert.match(dashboard.document.getElementById("provider-status").textContent, /4 attempts · 1 failed/);
+const recoveryStatus = {
+  status: "ok", checked_at: "2026-12-03T00:00:00Z",
+  dependencies: {
+    d1: { ok: true }, kv: { ok: true },
+    queue: { ok: true, probe_ok: true, backlog_count: 0, backlog_bytes: 0, oldest_message_age_seconds: 0, recovery_pending: 337, warning: "Legacy verification records await recovery" },
+  },
+  metrics: { pending_jobs: 0, oldest_job_age_seconds: 0, recovery_jobs: 337, legacy_recovery_jobs: 337, oldest_recovery_age_seconds: 900000, failed_jobs: 0 },
+};
+dashboard.context.fetch = async () => json(recoveryStatus);
+dashboard.document.getElementById("refresh-status").click();
+await settle();
+assert.equal(dashboard.document.getElementById("service-status-title").textContent, "Core service responding");
+assert.deepEqual([...dashboard.document.querySelectorAll("#queue-live-metrics dd")].map((n) => n.textContent), ["0", "0", "0"]);
+const recordValues = Object.fromEntries([...dashboard.document.querySelectorAll("#verification-metrics > div")].map((group) => [group.querySelector("dt").textContent, group.querySelector("dd").textContent]));
+assert.equal(recordValues["Active verification records"], "0");
+assert.equal(recordValues["Records awaiting recovery"], "337");
+assert.equal(recordValues["Legacy records within recovery"], "337");
+assert.match(dashboard.document.getElementById("queue-recovery-note").textContent, /337 records still need recovery/);
+assert.match(dashboard.document.getElementById("queue-recovery-note").textContent, /not live queue delay/);
+assert.match(dashboard.document.getElementById("dependency-status").textContent, /Responding · recovery pending/);
+dashboard.context.fetch = async () => json({ ...recoveryStatus, status: "degraded", dependencies: { ...recoveryStatus.dependencies, queue: { ...recoveryStatus.dependencies.queue, ok: false, probe_ok: false } } });
+dashboard.document.getElementById("refresh-status").click();
+await settle();
+assert.deepEqual([...dashboard.document.querySelectorAll("#queue-live-metrics dd")].map((n) => n.textContent), ["Unknown", "Unknown", "Unknown"]);
+assert.match(dashboard.document.getElementById("queue-probe-note").textContent, /Unknown values are not zero/);
+dashboard.context.fetch = async () => { throw new Error("Network unavailable"); };
+dashboard.document.getElementById("refresh-status").click();
+await settle();
+assert.equal(dashboard.document.querySelectorAll("#queue-live-metrics dd").length, 0);
+assert.equal(dashboard.document.querySelectorAll("#verification-metrics dd").length, 0);
+console.log("PASS: live queue depth is separate from recovery records; unknown probes and failed refreshes retain no misleading values.");
 console.log("PASS: private collection auth, recovery storage, baseline distinction, briefing and degraded status.");
 console.log("PASS: browser script syntax, safe Markdown rendering, timestamps and stale-result invalidation.");
