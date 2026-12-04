@@ -79,9 +79,33 @@ async function probe(
 }
 
 export async function serviceStatus(env: Env, providers: unknown) {
-  const [d1, kv] = await Promise.all([
+  let queueMetrics:
+    | {
+        backlogCount: number;
+        backlogBytes: number;
+        oldestMessageTimestamp?: Date;
+      }
+    | undefined;
+  const [d1, kv, queueProbe] = await Promise.all([
     probe(() => env.DB.prepare("SELECT 1 AS healthy").first()),
     probe(() => env.CACHE.get("health:read-probe")),
+    probe(async () => {
+      const snapshot = await env.REVALIDATE.metrics();
+      if (
+        !Number.isFinite(snapshot.backlogCount) ||
+        snapshot.backlogCount < 0 ||
+        !Number.isFinite(snapshot.backlogBytes) ||
+        snapshot.backlogBytes < 0
+      )
+        throw new Error("Invalid queue metrics");
+      if (
+        snapshot.backlogCount > 0 &&
+        (!Number.isFinite(Number(snapshot.oldestMessageTimestamp)) ||
+          Number(snapshot.oldestMessageTimestamp) <= 0)
+      )
+        throw new Error("Queue timestamp unavailable");
+      queueMetrics = snapshot;
+    }),
   ]);
   const metrics = {
     requests: 0,
@@ -92,8 +116,11 @@ export async function serviceStatus(env: Env, providers: unknown) {
     avg_latency_ms: 0,
     revalidation_failures: 0,
     pending_jobs: 0,
+    recovery_jobs: 0,
+    legacy_recovery_jobs: 0,
     failed_jobs: 0,
     oldest_job_age_seconds: 0,
+    oldest_recovery_age_seconds: 0,
   };
   let routes: unknown[] = [],
     durableProviders: unknown[] = [];
@@ -107,7 +134,12 @@ export async function serviceStatus(env: Env, providers: unknown) {
           .bind(Math.floor(Date.now() / 3600_000) - 23)
           .all<any>(),
         env.DB.prepare(
-          "SELECT SUM(CASE WHEN status IN ('pending','retrying') THEN 1 ELSE 0 END) AS pending,SUM(CASE WHEN status='failed' THEN 1 ELSE 0 END) AS failed,MIN(CASE WHEN status IN ('pending','retrying') THEN queued_at END) AS oldest FROM jobs",
+          `SELECT SUM(CASE WHEN status IN ('pending','retrying') THEN 1 ELSE 0 END) AS pending,
+            SUM(CASE WHEN status='recovery_required' THEN 1 ELSE 0 END) AS recovery,
+            SUM(CASE WHEN status='recovery_required' AND legacy_queued_at IS NOT NULL THEN 1 ELSE 0 END) AS legacy_recovery,
+            SUM(CASE WHEN status='failed' THEN 1 ELSE 0 END) AS failed,
+            MIN(CASE WHEN status IN ('pending','retrying') THEN COALESCE(first_queued_at,queued_at) END) AS oldest,
+            MIN(CASE WHEN status='recovery_required' THEN COALESCE(legacy_queued_at,first_queued_at,queued_at) END) AS oldest_recovery FROM jobs`,
         ).first<any>(),
         env.DB.prepare(
           "SELECT value FROM counters WHERE name='revalidation_failures'",
@@ -131,9 +163,14 @@ export async function serviceStatus(env: Env, providers: unknown) {
         ? Math.round(latency / metrics.requests)
         : 0;
       metrics.pending_jobs = jobs?.pending ?? 0;
+      metrics.recovery_jobs = jobs?.recovery ?? 0;
+      metrics.legacy_recovery_jobs = jobs?.legacy_recovery ?? 0;
       metrics.failed_jobs = jobs?.failed ?? 0;
       metrics.oldest_job_age_seconds = jobs?.oldest
         ? Math.max(0, Math.floor((Date.now() - jobs.oldest) / 1000))
+        : 0;
+      metrics.oldest_recovery_age_seconds = jobs?.oldest_recovery
+        ? Math.max(0, Math.floor((Date.now() - jobs.oldest_recovery) / 1000))
         : 0;
       metrics.revalidation_failures = counters?.value ?? 0;
       routes = rows.results.filter(
@@ -147,9 +184,37 @@ export async function serviceStatus(env: Env, providers: unknown) {
       d1.error = "Service metadata could not be read";
     }
   }
+  const oldestMessageAge =
+    queueMetrics?.backlogCount && queueMetrics.oldestMessageTimestamp
+      ? Math.max(
+          0,
+          Math.floor(
+            (Date.now() - Number(queueMetrics.oldestMessageTimestamp)) / 1000,
+          ),
+        )
+      : 0;
   const queue = {
-    ok: !d1.ok ? false : metrics.oldest_job_age_seconds < 1800,
-    observed_via: "durable job records",
+    ...queueProbe,
+    probe_ok: queueProbe.ok,
+    ok:
+      d1.ok &&
+      queueProbe.ok &&
+      oldestMessageAge < 1800 &&
+      metrics.oldest_job_age_seconds < 1800,
+    backlog_count: queueMetrics?.backlogCount ?? null,
+    backlog_bytes: queueMetrics?.backlogBytes ?? null,
+    oldest_message_age_seconds: queueMetrics ? oldestMessageAge : null,
+    recovery_pending: metrics.recovery_jobs,
+    reason: !queueProbe.ok
+      ? "queue metrics unavailable"
+      : metrics.oldest_job_age_seconds >= 1800 || oldestMessageAge >= 1800
+        ? "verification jobs overdue"
+        : null,
+    warning:
+      metrics.recovery_jobs > 0
+        ? "Expired verification records await bounded recovery; these are not confirmed queued messages"
+        : null,
+    observed_via: "Cloudflare Queue.metrics() and durable verification records",
   };
   return {
     status: d1.ok && kv.ok && queue.ok ? "ok" : "degraded",

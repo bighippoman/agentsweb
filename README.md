@@ -57,7 +57,7 @@ The browser stores collection credentials locally and can export or restore a pr
 
 `/ask?q=What%20does%20React%20useState%20do%3F` searches documents already in the cache. It removes common question words, relaxes overly restrictive matching and limits repeated passages from one source. It is not a search of the entire web. `/web` and `/research` use configured Brave (`BRAVE_API_KEY`) or SearXNG (`SEARXNG_URL`) before the unauthenticated DuckDuckGo fallback; optional provider secrets can be set with Wrangler.
 
-`/health` probes D1 and KV and returns 503 when dependencies are degraded. `/status-data` includes dependency checks, observed provider state, request/error counts, latency and queue backlog. Counters describe their reported windows; absent provider observations mean unknown availability. No fixed uptime or cache-hit percentage is inferred from incompatible counters.
+`/health` probes D1, KV and the Cloudflare queue and returns 503 when dependencies or active processing are degraded. `/status-data` separates live queue backlog from durable verification records, including expired legacy attempts awaiting bounded recovery. Legacy records retain their original time and reason; they are never presented as delivered messages or silently marked successful. Counters describe their reported windows; absent provider observations mean unknown availability. No fixed uptime or cache-hit percentage is inferred from incompatible counters.
 
 ```sh
 npm run benchmark
@@ -87,7 +87,7 @@ npx wrangler d1 migrations apply agentsweb-index --remote
 npm run deploy
 ```
 
-Production secrets are existing `ADMIN_SECRET`, `CF_API_TOKEN`, and `CF_ACCOUNT_ID` bindings, plus optional `BRAVE_API_KEY` or `SEARXNG_URL`. Never commit their values. Preview can test direct/native retrieval without renderer secrets. Migration `0004_research_collections.sql` is additive and initializes validation/scheduling fields for existing documents.
+Production secrets are existing `ADMIN_SECRET`, `CF_API_TOKEN`, and `CF_ACCOUNT_ID` bindings, plus optional `BRAVE_API_KEY` or `SEARXNG_URL`. Never commit their values. Preview can test direct/native retrieval without renderer secrets. Migration `0004_research_collections.sql` is additive and initializes validation/scheduling fields for existing documents. Migration `0005_queue_recovery.sql` preserves and classifies expired legacy refresh records separately from active queue work.
 
 Before deploying, retain the previous Worker version ID. Roll back code with `wrangler rollback <version-id>`; the additive D1 migration and legacy KV entries are retained. A rollback to v1 does not remove its original cache. Review pending Queue jobs when rolling back because the old Worker has no Queue handler.
 
