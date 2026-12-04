@@ -46,12 +46,18 @@ for (const fixture of fixtures) {
     return { nonempty: results.length > 0, relevantSource: !!source, exactCitation: exact, compact: results.every(r => r.text?.length <= 1600), diversePassages: new Set(results.map(r => `${r.url}:${r.start}:${r.end}`)).size === results.length };
   });
 }
+await check('Public repository JSON preserves its fields', async () => {
+  const data = await request('/fetch', { url: 'https://api.github.com/repos/bighippoman/agentsweb', refresh: 'true', expected_text: 'bighippoman/agentsweb' });
+  let repository;
+  try { repository = JSON.parse(data.markdown); } catch { return { parseable: false }; }
+  return { correctRepository: repository.full_name === 'bighippoman/agentsweb', complete: data.completeness === 'complete', live: data.source_kind === 'live' };
+});
 await check('Operational metrics', async () => {
   const data = await request('/status-data');
   return { timestamp: !!data.checked_at, requests: Number.isFinite(data.metrics?.requests), errors: Number.isFinite(data.metrics?.errors), latency: Number.isFinite(data.metrics?.avg_latency_ms), queue: Number.isFinite(data.metrics?.pending_jobs) };
 });
 const passed = checks.filter(c => c.status === 'pass').length;
-const report = { checked_at: new Date().toISOString(), base_url: base.origin, sample: 'Three public documentation fixtures and operational probes; small sample, not a universal quality claim', passed, total: checks.length, checks };
+const report = { checked_at: new Date().toISOString(), base_url: base.origin, sample: 'Public documentation, repository JSON and operational probes; small sample, not a universal quality claim', passed, total: checks.length, checks };
 await mkdir(dirname(output), { recursive: true });
 await writeFile(output, JSON.stringify(report, null, 2) + '\n');
 const summary = `## Public API benchmark\n\n${passed}/${checks.length} checks passed against ${base.origin}. This dated sample measures expected content, natural questions, exact citations and dependency health.\n\n| Check | Result | Latency |\n|---|---|---|\n${checks.map(c => `| ${c.name} | ${c.status} | ${c.latency_ms} ms |`).join('\n')}\n`;

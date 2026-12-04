@@ -1,7 +1,10 @@
 import { safeFetch, publicUrl } from "./transport.js";
 import { robotsAllows } from "./robots.js";
 import { convertHtmlToMarkdown } from "./html-to-md.js";
-import { contentProblem, cleanMarkdown, hash } from "./content.js";
+import { contentProblem, hash } from "./content.js";
+import { contentReadinessProblem } from "./content-readiness.js";
+import { responseFormat, RetrievalError } from "./response-format.js";
+import { renderMarkdown } from "./browser-render.js";
 import {
   ingest,
   readDocument,
@@ -10,7 +13,7 @@ import {
   revalidateDocument,
 } from "./store.js";
 import { normalizeUrl } from "./url-identity.js";
-import type { Env, Document } from "./types.js";
+import type { Env, Document, RetrievalFailure } from "./types.js";
 import { metric } from "./metrics.js";
 
 interface LiveResult {
@@ -21,6 +24,10 @@ interface LiveResult {
   notModified?: boolean;
   origin_etag?: string | null;
   origin_last_modified?: string | null;
+  final_url?: string | null;
+  content_type?: string | null;
+  completeness?: "complete" | "partial";
+  extraction_note?: string;
 }
 const health = new Map<string, { failures: number; retryAt: number }>();
 
@@ -29,12 +36,17 @@ async function provider(
   name: string,
   run: () => Promise<LiveResult | null>,
 ): Promise<LiveResult> {
-  if ((health.get(name)?.retryAt ?? 0) > Date.now())
+  // The origin must be visited to establish the current redirect/access policy
+  // before any hosted fallback; a cooldown must never bypass those checks.
+  if (
+    !name.startsWith("origin:") &&
+    (health.get(name)?.retryAt ?? 0) > Date.now()
+  )
     throw new Error("provider cooling down");
   const started = Date.now();
   try {
     const result = await run();
-    if (!result || contentProblem(result.markdown))
+    if (!result || contentProblem(result.markdown, result.content_type))
       throw new Error("no readable content");
     health.delete(name);
     await metric(
@@ -46,18 +58,23 @@ async function provider(
     ).catch(() => {});
     return result;
   } catch (error) {
+    const expectedFailure = error instanceof RetrievalError;
     await metric(
       env,
       name.startsWith("origin:") ? "origin" : name,
       "PROVIDER",
-      502,
+      expectedFailure ? (error.failure.http_status ?? 422) : 502,
       Date.now() - started,
     ).catch(() => {});
+    // A caller's required phrase, unsupported format or access policy is not
+    // evidence that the provider is unhealthy for other callers.
+    if (expectedFailure) throw error;
     const failures = (health.get(name)?.failures ?? 0) + 1;
     if (health.size > 1000) health.clear();
     health.set(name, {
       failures,
-      retryAt: failures >= 3 ? Date.now() + 30_000 : 0,
+      retryAt:
+        failures >= 3 && !name.startsWith("origin:") ? Date.now() + 30_000 : 0,
     });
     throw error;
   }
@@ -70,10 +87,50 @@ export async function retrieve(
     signal?: AbortSignal;
     allowArchive?: boolean;
     previous?: Document | null;
+    expectedText?: string;
+    onFailure?: (failure: RetrievalFailure) => void;
   } = {},
 ): Promise<LiveResult | null> {
   const url = normalizeUrl(raw);
-  if (publicUrl(url) || (await removal(env, url))) return null;
+  let lastFailure: RetrievalFailure | undefined;
+  let renderableUrl: string | undefined;
+  const failed = (failure: RetrievalFailure) => {
+    lastFailure = failure;
+  };
+  const unavailable = () => {
+    options.onFailure?.(
+      lastFailure ?? {
+        code: "unavailable",
+        stage: "provider",
+        message: "No readable public content was retrieved",
+        retryable: true,
+      },
+    );
+    return null;
+  };
+  const policyCheck = async (target: string) => {
+    const blocked = publicUrl(target);
+    if (blocked)
+      throw new RetrievalError({
+        code: "blocked_url",
+        stage: "policy",
+        message: blocked,
+        retryable: false,
+      });
+    if (await removal(env, target))
+      throw new RetrievalError({
+        code: "removed",
+        stage: "policy",
+        message: "The source is excluded from retrieval",
+        retryable: false,
+      });
+  };
+  try {
+    await policyCheck(url);
+  } catch (error) {
+    if (error instanceof RetrievalError) failed(error.failure);
+    return unavailable();
+  }
   const cancel = new AbortController();
   const signal = AbortSignal.any([
     AbortSignal.timeout(25_000),
@@ -81,7 +138,48 @@ export async function retrieve(
     ...(options.signal ? [options.signal] : []),
   ]);
   try {
-    if (!(await robotsAllows(url, env.CACHE, signal))) return null;
+    const allowed = async (target: string) => {
+      await policyCheck(target);
+      if (!(await robotsAllows(target, env.CACHE, signal)))
+        throw new RetrievalError({
+          code: "robots_denied",
+          stage: "policy",
+          message: "Source robots policy does not permit retrieval",
+          retryable: false,
+        });
+    };
+    const ready = (result: LiveResult): LiveResult => {
+      const quality = contentProblem(result.markdown, result.content_type);
+      if (quality === "challenge page" || quality === "access wall")
+        throw new RetrievalError({
+          code: "access_denied",
+          stage: "origin",
+          message: quality,
+          retryable: false,
+        });
+      const problem = contentReadinessProblem(
+        result.markdown,
+        options.expectedText,
+        result.content_type ?? undefined,
+      );
+      if (problem)
+        throw new RetrievalError(
+          {
+            code: "content_not_ready",
+            stage: "conversion",
+            message: problem,
+            retryable: true,
+          },
+          false,
+        );
+      return result;
+    };
+    try {
+      await allowed(url);
+    } catch (error) {
+      if (error instanceof RetrievalError) failed(error.failure);
+      return unavailable();
+    }
     // One request negotiates native Markdown, with HTML as the fallback.
     try {
       const direct = await provider(
@@ -90,56 +188,110 @@ export async function retrieve(
         async () => {
           const previous = options.previous;
           const conditional =
-            previous && ["origin", "native-markdown"].includes(previous.source);
+            previous &&
+            previous.final_url &&
+            ["origin", "native-markdown"].includes(previous.source) &&
+            !contentReadinessProblem(
+              previous.markdown,
+              options.expectedText,
+              previous.content_type ?? undefined,
+            );
           const validators: Record<string, string> = {};
           if (conditional && previous.origin_etag)
             validators["If-None-Match"] = previous.origin_etag;
           if (conditional && previous.origin_last_modified)
             validators["If-Modified-Since"] = previous.origin_last_modified;
-          const response = await safeFetch(url, {
-            headers: {
-              Accept: "text/markdown, text/html;q=0.9",
-              "User-Agent": "agentsweb/2.2 (+https://agentsweb.org/about)",
-              ...validators,
+          const response = await safeFetch(
+            url,
+            {
+              headers: {
+                Accept:
+                  "text/markdown, text/html;q=0.9, application/json;q=0.9, text/plain;q=0.8, text/csv;q=0.8, application/pdf;q=0.7",
+                "User-Agent": "agentsweb/2.3 (+https://agentsweb.org/about)",
+              },
+              signal: AbortSignal.any([signal, AbortSignal.timeout(6000)]),
             },
-            signal: AbortSignal.any([signal, AbortSignal.timeout(6000)]),
-          });
+            {
+              beforeRequest: allowed,
+              headersForUrl: (target) =>
+                conditional && target === previous.final_url ? validators : {},
+            },
+          );
           if (
             response.status === 304 &&
             previous &&
+            response.url === previous.final_url &&
             Object.keys(validators).length
           ) {
-            return {
+            return ready({
               markdown: previous.markdown,
               source: previous.source,
               source_kind: "live",
               notModified: true,
+              final_url: response.url,
+              content_type: previous.content_type,
               origin_etag: response.headers.get("etag") ?? previous.origin_etag,
               origin_last_modified:
                 response.headers.get("last-modified") ??
                 previous.origin_last_modified,
-            };
+            });
           }
-          if (!response.ok) return null;
           const ct = response.headers.get("content-type") ?? "";
-          if (!/text\/(html|markdown|plain)|application\/xhtml\+xml/i.test(ct))
-            return null;
-          const text = await response.text();
-          const markdown = /html/i.test(ct)
-            ? convertHtmlToMarkdown(text, response.url)
-            : cleanMarkdown(text, response.url);
-          return {
-            markdown,
-            source: /markdown/i.test(ct) ? "native-markdown" : "origin",
+          if (response.status === 206 || response.headers.has("content-range"))
+            throw new RetrievalError({
+              code: "partial_response",
+              stage: "origin",
+              message: "The origin returned an incomplete HTTP representation",
+              retryable: true,
+              http_status: response.status,
+              content_type: ct,
+            });
+          if ([401, 403, 451].includes(response.status))
+            throw new RetrievalError({
+              code: "access_denied",
+              stage: "origin",
+              message: "The source does not permit public access",
+              retryable: false,
+              http_status: response.status,
+              content_type: ct,
+            });
+          if (!response.ok)
+            throw new RetrievalError(
+              {
+                code: "http_error",
+                stage: "origin",
+                message: "The source returned an unsuccessful HTTP status",
+                retryable: response.status >= 500 || response.status === 429,
+                http_status: response.status,
+                content_type: ct,
+              },
+              response.status < 500 &&
+                response.status !== 429 &&
+                !(options.allowArchive && [404, 410].includes(response.status)),
+            );
+          const formatted = await responseFormat(env, response, signal);
+          if (
+            /^(?:text\/(?:html|markdown)|application\/xhtml\+xml)(?:;|$)/i.test(
+              ct,
+            )
+          )
+            renderableUrl = response.url;
+          return ready({
+            ...formatted,
             source_kind: "live",
+            final_url: response.url,
             origin_etag: response.headers.get("etag"),
             origin_last_modified: response.headers.get("last-modified"),
-          };
+          });
         },
       );
       return direct;
-    } catch {
-      if (signal.aborted) return null;
+    } catch (error) {
+      if (error instanceof RetrievalError) {
+        failed(error.failure);
+        if (error.terminal) return unavailable();
+      }
+      if (signal.aborted) return unavailable();
     }
     // Hosted retrieval runs only when the origin did not yield readable text.
     const hosted = [
@@ -148,48 +300,51 @@ export async function retrieve(
           headers: { Accept: "text/markdown" },
           signal,
         });
-        return response.ok
-          ? {
+        return response.ok &&
+          response.status !== 206 &&
+          !response.headers.has("content-range")
+          ? ready({
               markdown: await response.text(),
               source: "jina",
               source_kind: "live",
-            }
+            })
           : null;
       }),
     ];
-    if (env.CF_API_TOKEN && env.CF_ACCOUNT_ID)
+    if (
+      renderableUrl &&
+      (env.BROWSER || (env.CF_API_TOKEN && env.CF_ACCOUNT_ID))
+    )
       hosted.push(
         provider(env, "browser-run", async () => {
-          const response = await safeFetch(
-            `https://api.cloudflare.com/client/v4/accounts/${env.CF_ACCOUNT_ID}/browser-rendering/markdown`,
-            {
-              method: "POST",
-              headers: {
-                "Content-Type": "application/json",
-                Authorization: `Bearer ${env.CF_API_TOKEN}`,
-              },
-              body: JSON.stringify({ url }),
+          await allowed(renderableUrl!);
+          let rendered;
+          try {
+            rendered = await renderMarkdown(
+              env,
+              renderableUrl!,
               signal,
-            },
-          );
-          if (!response.ok) return null;
-          const data = await response.json<{
-            success: boolean;
-            result: string;
-          }>();
-          return data.success && typeof data.result === "string"
-            ? {
-                markdown: data.result,
+              allowed,
+            );
+          } catch (error) {
+            if (error instanceof RetrievalError) failed(error.failure);
+            throw error;
+          }
+          return rendered !== null
+            ? ready({
+                markdown: rendered.markdown,
                 source: "browser-run",
                 source_kind: "live",
-              }
+                content_type: "text/markdown",
+                final_url: rendered.finalUrl,
+              })
             : null;
         }),
       );
     try {
       return await Promise.any(hosted);
     } catch {
-      if (signal.aborted || !options.allowArchive) return null;
+      if (signal.aborted || !options.allowArchive) return unavailable();
     }
     // Historical sources are opt-in and are never allowed to outrun live ones.
     try {
@@ -214,17 +369,22 @@ export async function retrieve(
           "/web/$1id_/",
         );
         const page = await safeFetch(replay.href, { signal });
-        if (!page.ok) return null;
+        if (
+          !page.ok ||
+          page.status === 206 ||
+          page.headers.has("content-range")
+        )
+          return null;
         const ts = snap.timestamp;
-        return {
+        return ready({
           markdown: convertHtmlToMarkdown(await page.text(), url),
           source: "wayback",
           source_kind: "archive",
           archived_at: `${ts.slice(0, 4)}-${ts.slice(4, 6)}-${ts.slice(6, 8)}T${ts.slice(8, 10)}:${ts.slice(10, 12)}:${ts.slice(12, 14)}Z`,
-        };
+        });
       });
     } catch {
-      return null;
+      return unavailable();
     }
   } finally {
     cancel.abort();
@@ -239,6 +399,8 @@ export async function fetchDocument(
     signal?: AbortSignal;
     allowArchive?: boolean;
     recordAccess?: boolean;
+    expectedText?: string;
+    onFailure?: (failure: RetrievalFailure) => void;
   } = {},
 ): Promise<{ doc: Document; cached: boolean } | null> {
   const cached = await readDocument(env, url),
@@ -246,6 +408,11 @@ export async function fetchDocument(
   if (options.recordAccess !== false) await touchDocument(env, url);
   if (
     cached &&
+    !contentReadinessProblem(
+      cached.markdown,
+      options.expectedText,
+      cached.content_type ?? undefined,
+    ) &&
     maxAge > 0 &&
     (Date.now() - (cached.checked_at ?? cached.retrieved_at)) / 1000 <=
       maxAge &&
@@ -267,13 +434,13 @@ export async function fetchDocument(
   }
   // Historical fallback is specific to this opt-in request. It must not
   // replace live content or appear on subsequent default cache-only reads.
-  if (result.source_kind === "archive") {
+  if (result.source_kind === "archive" || result.completeness === "partial") {
     return {
       cached: false,
       doc: {
         ...result,
         url: normalizeUrl(url),
-        completeness: "complete",
+        completeness: result.completeness ?? "complete",
         retrieved_at: started,
         verified_at: null,
         content_hash: await hash(result.markdown),
@@ -298,6 +465,8 @@ export async function fetchDocument(
     archived_at: result.archived_at,
     origin_etag: result.origin_etag ?? null,
     origin_last_modified: result.origin_last_modified ?? null,
+    final_url: result.final_url ?? null,
+    content_type: result.content_type ?? null,
   });
   if (options.recordAccess !== false) await touchDocument(env, url);
   return { doc, cached: false };

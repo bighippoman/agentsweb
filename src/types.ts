@@ -7,7 +7,24 @@ export interface Env {
   CF_ACCOUNT_ID?: string;
   BRAVE_API_KEY?: string;
   SEARXNG_URL?: string;
+  BROWSER?: Pick<BrowserRun, "quickAction">;
+  BROWSER_DAILY_RENDERS?: string;
   AI?: {
+    toMarkdown?(
+      file: { name: string; blob: Blob },
+      options?: {
+        conversionOptions?: {
+          pdf?: {
+            metadata?: boolean;
+            images?: { convert: false; maxConvertedImages: 0 };
+          };
+          output?: { format: "text" };
+        };
+      },
+    ): Promise<
+      | { format: string; data?: string; error?: string }
+      | { format: string; data?: string; error?: string }[]
+    >;
     run(
       model: string,
       input: any,
@@ -20,6 +37,31 @@ export interface Env {
   PROJECT_MAX_RUN_SECONDS?: string;
   PROJECT_DAILY_SOURCES?: string;
   PROJECT_DAILY_RUNS?: string;
+  PDF_DAILY_CONVERSIONS?: string;
+}
+
+export interface RetrievalFailure {
+  code:
+    | "blocked_url"
+    | "removed"
+    | "robots_denied"
+    | "access_denied"
+    | "http_error"
+    | "partial_response"
+    | "unsupported_type"
+    | "invalid_text"
+    | "invalid_json"
+    | "pdf_unavailable"
+    | "conversion_budget"
+    | "conversion_failed"
+    | "content_not_ready"
+    | "renderer_budget"
+    | "unavailable";
+  stage: "policy" | "origin" | "conversion" | "provider";
+  message: string;
+  retryable: boolean;
+  http_status?: number;
+  content_type?: string;
 }
 
 export interface Document {
@@ -37,6 +79,10 @@ export interface Document {
   checked_at?: number;
   origin_etag?: string | null;
   origin_last_modified?: string | null;
+  /** Validators identify this final, policy-checked URL, never the redirect alias. */
+  final_url?: string | null;
+  content_type?: string | null;
+  extraction_note?: string;
   validated_not_modified?: number;
   last_accessed_at?: number | null;
   access_count?: number;

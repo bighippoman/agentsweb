@@ -8,6 +8,9 @@ preview_urls = false
 [ai]
 binding = "AI"
 
+[browser]
+binding = "BROWSER"
+
 [vars]
 PROJECT_DAILY_AI_TOKENS = "250000"
 PROJECT_MAX_RUN_AI_TOKENS = "32000"
@@ -61,7 +64,11 @@ compatibility_flags = ["nodejs_compat", "global_fetch_strictly_public"]
 [env.preview.ai]
 binding = "AI"
 
+[env.preview.browser]
+binding = "BROWSER"
+
 [env.preview.vars]
+BROWSER_DAILY_RENDERS = "100"
 PROJECT_DAILY_AI_TOKENS = "250000"
 PROJECT_MAX_RUN_AI_TOKENS = "32000"
 PROJECT_MAX_RUN_SOURCES = "24"
