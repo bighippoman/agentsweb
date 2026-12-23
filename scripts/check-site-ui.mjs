@@ -243,6 +243,9 @@ const evidenceFixture = {
   completeness: "partial", citation_url: "https://example.org/pricing#:~:text=A%20literal", available: true,
   context: "Before\n" + quote + "\nAfter", context_start: 18, context_end: 25 + quote.length + 6,
 };
+const grantId = "33333333-3333-4333-8333-333333333333";
+const grantToken = "d".repeat(64);
+const grants = [];
 const projectFetcher = async (url, options = {}) => {
   const method = options.method || "GET";
   const input = options.body ? JSON.parse(options.body) : {};
@@ -288,6 +291,17 @@ const projectFetcher = async (url, options = {}) => {
     if (input.action === "accept") { cell.value = proposal.new_value; cell.revision++; }
     cell.pending_proposal_count = 0;
     return json({ cell, proposal });
+  }
+  if (url.endsWith("/grants") && method === "POST") {
+    assert.deepEqual(input, {profile:"reader",ttl_seconds:3600});
+    const grant = {grant_id:grantId,profile:"reader",expires_at:"2027-01-01T00:00:00Z"};
+    grants.push(grant);
+    return json({...grant,token:grantToken});
+  }
+  if (url.endsWith("/grants") && method === "GET") return json({grants});
+  if (url.endsWith("/grants/"+grantId) && method === "DELETE") {
+    grants.pop();
+    return json({status:"revoked"});
   }
   if (url.endsWith("/share") && method === "POST") {
     projectFixture.shares.push({ id: "share-1", created_at: "2026-12-03T00:00:00Z", revoked_at: null });
@@ -516,6 +530,36 @@ research.document.getElementById("project-share-revoke").click();
 await settle();
 assert.equal(research.document.getElementById("project-share-revoke").hidden, true);
 assert.equal(projectCalls.some((call) => call.url.includes(editorKey) || call.url.includes(viewerKey)), false);
+
+const panel = research.document.getElementById("grant-panel");
+panel.open=true;
+panel.dispatchEvent(new research.window.Event("toggle"));
+await settle();
+research.document.getElementById("grant-create").click();
+await settle();
+assert.equal(grants.length,1);
+assert.equal(research.document.getElementById("grant-result").hidden,false);
+research.document.getElementById("grant-copy").click();
+await settle();
+assert.deepEqual(JSON.parse(research.clipboard.at(-1)),{[projectId]:{profile:"reader",token:grantToken}});
+assert.ok(!research.document.toString().includes(grantToken));
+assert.ok(!JSON.stringify([...research.store,...research.session,...research.historyWrites,...projectCalls]).includes(grantToken));
+research.document.getElementById("share-dialog-close").click();
+assert.equal(research.document.getElementById("grant-result").hidden,true);
+const copies=research.clipboard.length;
+research.document.getElementById("grant-copy").click();
+await settle();
+assert.equal(research.clipboard.length,copies);
+research.document.getElementById("project-share").click();
+panel.open=true;
+panel.dispatchEvent(new research.window.Event("toggle"));
+await settle();
+research.document.querySelector("#grant-list button").click();
+await settle();
+assert.equal(grants.length,0);
+assert.equal(research.document.querySelector("#grant-list button"),null);
+research.document.getElementById("share-dialog-close").click();
+console.log("PASS: temporary agent access, one-time private configuration and revocation.");
 
 const viewerCalls = [];
 let sharedAccessRevoked = false;

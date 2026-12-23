@@ -31,7 +31,8 @@ const headers = {
   "Access-Control-Allow-Origin": "*",
   "Access-Control-Allow-Methods":
     "GET, HEAD, PUT, POST, PATCH, DELETE, OPTIONS",
-  "Access-Control-Allow-Headers": "Content-Type, Authorization, If-None-Match",
+  "Access-Control-Allow-Headers": "Content-Type, Authorization, If-None-Match, X-Agentsweb-Grant",
+  "Access-Control-Expose-Headers": "X-Agentsweb-Grant",
   "X-Content-Type-Options": "nosniff",
   "Referrer-Policy": "no-referrer",
   "X-Frame-Options": "DENY",

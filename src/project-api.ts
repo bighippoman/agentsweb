@@ -1,3 +1,15 @@
+import {
+  allowed,
+  delegatedAction,
+  grantHeader,
+} from "./project-grant-policy.js";
+import {
+  authenticateGrant,
+  auditGrant,
+  issueGrant,
+  listGrants,
+  revokeGrant,
+} from "./project-grants.js";
 import type { Env } from "./types.js";
 import { ProjectError, projectRateLimit } from "./project-budget.js";
 import {
@@ -156,6 +168,11 @@ export async function projectRoute(
     method = request.method,
     ip = request.headers.get("CF-Connecting-IP") ?? "unknown";
   if (!path.startsWith("/projects")) return null;
+  const delegated = request.headers.get(grantHeader);
+  if (delegated !== null && path === "/projects") {
+    auditGrant("other", "denied", "scope");
+    return reply({ error: "A project grant cannot provision projects" }, 403);
+  }
   try {
     if (path === "/projects" && method === "POST") {
       if (!(await projectRateLimit(env, ip, "create", 5)))
@@ -166,20 +183,118 @@ export async function projectRoute(
       return reply(await createProject(env, await readBody(request)), 201);
     }
     const match = path.match(
-      /^\/projects\/([a-f0-9-]{36})(?:\/(plan|run|pause|cancel|review|evidence|export|share)(?:\/([a-f0-9-]{36}))?)?$/,
+      /^\/projects\/([a-f0-9-]{36})(?:\/(plan|run|pause|cancel|review|evidence|export|share|grants)(?:\/([a-f0-9-]{36}))?)?$/,
     );
     if (!match) throw new ProjectError("Project endpoint not found", 404);
-    const [, id, action, itemId] = match,
-      { project, access } = await authorizeProject(
-        env,
-        id,
-        request.headers.get("Authorization"),
-      );
-    if (access !== "editor" && method !== "GET")
+    const [, id, action, itemId] = match;
+    const auth = request.headers.get("Authorization");
+    if (delegated !== null) {
+      const op = delegatedAction(method, action, itemId);
+      let principal: Awaited<ReturnType<typeof authenticateGrant>>;
+      try {
+        principal = await authenticateGrant(env, id, auth, delegated);
+      } catch (error) {
+        auditGrant(op, "denied", "inactive");
+        throw error;
+      }
+      const { project, grant } = principal;
+      if (!allowed(grant.profile, op)) {
+        auditGrant(op, "denied", "scope", grant);
+        throw new ProjectError("Action not permitted by this grant", 403);
+      }
+      // No fall-through into the editor or viewer routes. Mark successful
+      // responses so clients can detect a missing or incompatible policy.
+      const respond: Reply = (data, status, extra) =>
+        reply(data, status, { ...extra, [grantHeader]: grant.profile });
+      try {
+        let response: Response;
+        switch (op) {
+          case "get":
+            response = respond({
+              ...(await projectSnapshot(env, project, "agent")),
+              profile: grant.profile,
+            });
+            break;
+          case "evidence": {
+            const evidence = await readEvidence(env, id, itemId!);
+            if (!evidence) throw new ProjectError("Evidence not found", 404);
+            response = respond(evidence);
+            break;
+          }
+          case "export":
+            response = await exportProject(
+              env,
+              await projectSnapshot(env, project, "agent"),
+              url.searchParams.get("format") ?? "json",
+              respond,
+            );
+            break;
+          case "pause":
+          case "run": {
+            const input = request.body ? await readBody(request) : {};
+            if (
+              !input ||
+              typeof input !== "object" ||
+              Array.isArray(input) ||
+              Object.keys(input).some(
+                (k) => op !== "run" || k !== "resume" || input.resume !== true,
+              )
+            )
+              throw new ProjectError(
+                "Only an approved run or resume is permitted",
+                400,
+              );
+            if (op === "pause")
+              response = respond(await stopRun(env, project, false, grant));
+            else {
+              if (!(await projectRateLimit(env, ip, "run", 10)))
+                throw new ProjectError(
+                  "Research run limit reached; try later",
+                  429,
+                );
+              response = respond(
+                { run: await startRun(env, project, input, false, grant) },
+                202,
+              );
+            }
+            break;
+          }
+          default:
+            throw new ProjectError("Action not permitted", 403);
+        }
+        auditGrant(op, "allowed", "policy", grant);
+        return response;
+      } catch (error) {
+        auditGrant(
+          op,
+          "denied",
+          error instanceof ProjectError ? "rejected" : "error",
+          grant,
+        );
+        throw error;
+      }
+    }
+    const { project, access } = await authorizeProject(env, id, auth);
+    if (access !== "editor" && (method !== "GET" || action === "grants"))
       throw new ProjectError(
         "Readonly access cannot modify or run research",
         403,
       );
+    if (action === "grants") {
+      if (method === "GET" && !itemId)
+        return reply(await listGrants(env, project));
+      if (method === "POST" && !itemId) {
+        if (!(await projectRateLimit(env, ip, "grant", 20)))
+          throw new ProjectError("Grant creation limit reached", 429);
+        return reply(
+          await issueGrant(env, project, await readBody(request)),
+          201,
+        );
+      }
+      if (method === "DELETE" && itemId)
+        return reply(await revokeGrant(env, id, itemId));
+      throw new ProjectError("Method not allowed", 405);
+    }
     if (method === "GET" && !action)
       return reply(await projectSnapshot(env, project, access));
     if (method === "PATCH" && !action)

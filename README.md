@@ -65,6 +65,10 @@ The default run allows 12 source fetches, 180 active seconds and 16,000 model to
 
 Models propose plans and interpret retrieved passages. Source text is untrusted data. The server checks every model-selected quote against its frozen source body, and labels model conclusions as inference. The evaluator receives the research question, requirements and source section, with candidates balanced across criteria. A model abstention remains a gap. Exact citation matching does not prove a source or interpretation is correct. If models or evidence are unavailable, the project reports that limitation and may return literal extracts or gaps.
 
+### Temporary access for agents
+
+Editors can issue expiring reader, runner and exporter keys from **Manage access**. A runner can start one approved research run and pause or resume its own work within the saved budget. The Worker enforces permissions even when the client changes. See [agent access, API, release order and local checks](docs/agent-grants.md).
+
 ### Project API
 
 `POST /projects` accepts `{ "question": "..." }` plus optional `name`, `requirements`, `notes`, `preferred_sources`, and `budget`. It returns `{ "project": {...}, "token": "..." }`; this creates a draft and does not start research. Keep the one-time editor key private. All following routes require `Authorization: Bearer <key>`.

@@ -1,3 +1,4 @@
+import { cancelInvalidRuns, liveRunGrant } from "./project-grant-policy.js";
 import type { Env } from "./types.js";
 import type { ResearchBudget, RunRow } from "./project-types.js";
 import { hash } from "./content.js";
@@ -92,9 +93,9 @@ export async function reserveRun(
         : limits.max_ai_tokens;
   const column = `${kind}_used`;
   const reserved = await env.DB.prepare(
-    `UPDATE research_runs SET ${column}=${column}+?,updated_at=? WHERE id=? AND status='running' AND ${column}+?<=? AND deadline_at>? RETURNING id`,
+    `UPDATE research_runs SET ${column}=${column}+?,updated_at=? WHERE id=? AND status='running' AND ${column}+?<=? AND deadline_at>? AND ${liveRunGrant("research_runs")} RETURNING id`,
   )
-    .bind(amount, Date.now(), run.id, amount, cap, Date.now())
+    .bind(amount, Date.now(), run.id, amount, cap, Date.now(), Date.now())
     .first();
   if (!reserved) return false;
   const daily =
@@ -111,6 +112,17 @@ export async function canWork(env: Env, runId: string): Promise<RunRow | null> {
     .bind(runId)
     .first<RunRow>();
   if (!run || !["queued", "running"].includes(run.status)) return null;
+  if (run.agent_grant_id) {
+    const active = await env.DB.prepare(
+      `SELECT id FROM research_runs r WHERE id=? AND ${liveRunGrant("r")}`,
+    )
+      .bind(run.id, Date.now())
+      .first();
+    if (!active) {
+      await env.DB.batch(cancelInvalidRuns(env, run.project_id));
+      return null;
+    }
+  }
   if (run.deadline_at !== null && run.deadline_at < Date.now()) {
     await env.DB.prepare(
       "UPDATE research_runs SET status='budget_exhausted',error='Run time budget exhausted',updated_at=? WHERE id=? AND status IN ('queued','running')",
