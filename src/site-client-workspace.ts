@@ -191,6 +191,101 @@ if ($('research-workspace')) {
       if (current === generation) say('Deletion was not confirmed. If the request timed out, it may have completed; update the view before retrying. '+error.message,true);
     } finally { lock(false); }
   });
+  // Keep one-time grant values in this closure only. Responses from a previous
+  // project or a closed dialog must never populate a new sharing session.
+  let grantSecret = '', grantRequest = 0, grantPending = false;
+  const grantStatus = (value,error=false) => message($('grant-status'),value,error);
+  function forgetGrant() {
+    grantSecret = '';
+    $('grant-result').hidden = true;
+    $('grant-copy').textContent = 'Copy private JSON';
+  }
+  function grantHelp() {
+    const profile = $('grant-profile').value;
+    const approved = project?.plan?.status === 'accepted' && !memoryDirty && !planDirty;
+    const budget = project?.budget || defaults;
+    $('grant-scope').textContent = profile === 'runner'
+      ? approved
+        ? 'Allow one run of the saved plan with up to '+budget.max_sources+' sources, '+budget.max_seconds+' seconds and '+budget.max_ai_tokens+' AI tokens. The agent may pause or resume its run. Project edits invalidate this key.'
+        : 'Save your changes and accept a plan before granting a run.'
+      : profile === 'exporter' ? 'Allow downloads of shared results as JSON, CSV or Markdown.'
+      : 'No run or bulk export. An agent can still copy the evidence it reads.';
+    $('grant-create').disabled = !editor() || grantPending || (profile === 'runner' && !approved);
+  }
+  async function manageGrants(mode,grantId) {
+    if (!editor() || grantPending || busy) return;
+    const current = generation, ticket = ++grantRequest;
+    const active = () => current === generation && ticket === grantRequest && $('project-share-dialog').open && editor();
+    grantPending = true;
+    grantHelp();
+    if (mode !== 'list') forgetGrant();
+    grantStatus('Updating agent access…');
+    try {
+      if (mode === 'issue') {
+        const profile = $('grant-profile').value || 'reader';
+        const ttl_seconds = Number($('grant-ttl').value || 3600);
+        const result = await authorized('/grants',{method:'POST',body:JSON.stringify({profile,ttl_seconds,...(profile === 'runner' ? {expected_revision:project.revision} : {})})});
+        if (!active()) return;
+        if (!token(result.token) || result.profile !== profile || !uuid(result.grant_id)) throw new Error();
+        grantSecret = JSON.stringify({[credential.id]:{profile,token:result.token}});
+        $('grant-result').hidden = false;
+        $('grant-copy').focus();
+      } else if (mode === 'revoke') {
+        await authorized('/grants/'+encodeURIComponent(grantId),{method:'DELETE'});
+        if (!active()) return;
+      }
+      const {grants} = await authorized('/grants');
+      if (!active()) return;
+      const list = $('grant-list');
+      list.replaceChildren();
+      if (!grants.length) list.append(node('p','No unexpired keys.'));
+      for (const item of grants) {
+        if (!uuid(item.grant_id)) continue;
+        const row = node('div',null,'grant-entry');
+        const label = item.profile+' / '+item.grant_id.slice(0,8);
+        row.append(node('span',label+' · '+(item.stale ? 'Invalidated by an edit' : 'Expires '+new Date(item.expires_at).toLocaleString())+(item.run_status ? ' · '+item.run_status : '')));
+        const revoke = node('button','Revoke','button secondary');
+        revoke.type = 'button';
+        revoke.setAttribute('aria-label','Revoke '+label);
+        revoke.addEventListener('click',() => manageGrants('revoke',item.grant_id));
+        row.append(revoke);
+        list.append(row);
+      }
+      grantStatus(mode === 'issue' ? 'Key created. Copy it before closing or changing access.' : mode === 'revoke' ? 'Key revoked. Future work on its run is cancelled.' : '');
+    } catch {
+      if (active()) grantStatus('Could not confirm agent access. Reopen sharing to check the list before retrying.',true);
+    } finally {
+      if (ticket === grantRequest) { grantPending = false; grantHelp(); }
+    }
+  }
+  function clearGrantPanel() {
+    grantRequest++; grantPending = false;
+    forgetGrant();
+    $('grant-list').replaceChildren();
+    grantStatus('');
+  }
+  $('project-share-dialog').addEventListener('close',() => {
+    clearGrantPanel();
+    $('grant-panel').open = false;
+    $('grant-profile').selectedIndex = 0;
+    $('grant-ttl').selectedIndex = 1;
+  });
+  $('grant-panel').addEventListener('toggle',() => {
+    if (!$('grant-panel').open) { clearGrantPanel(); return; }
+    grantHelp();
+    manageGrants('list');
+  });
+  $('grant-profile').addEventListener('change',grantHelp);
+  $('grant-create').addEventListener('click',() => manageGrants('issue'));
+  $('grant-copy').addEventListener('click',async () => {
+    if (!grantSecret || !editor()) return;
+    try {
+      await navigator.clipboard.writeText(grantSecret);
+      if (grantSecret) grantStatus('Copied. Store this value privately and clear your clipboard afterwards.');
+    } catch {
+      grantStatus('Clipboard access was denied. Allow access and retry, or revoke this key.',true);
+    }
+  });
   const activeShares = () => (project?.shares || []).filter(share => !share.revoked_at && share.status !== 'revoked');
   function renderSharing() { const count = activeShares().length; $('project-share-revoke').hidden = !count; $('project-share-result').hidden = !sharedUrl; $('project-share-url').value = sharedUrl; message($('project-share-status'),count ? count+' read-only '+(count === 1 ? 'link is' : 'links are')+' active. Previously generated keys cannot be recovered; create a new link if needed.' : 'No active shared link. Creating one allows anyone who has it to view the shared project fields.'); }
   $('project-share').addEventListener('click',() => { if (!editor()) return; renderSharing(); openDialog('project-share-dialog'); });

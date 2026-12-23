@@ -51,6 +51,7 @@ export interface ProjectRow {
   updated_at: number;
 }
 export interface RunRow {
+  agent_grant_id: string | null;
   id: string;
   project_id: string;
   plan_revision: number;

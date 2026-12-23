@@ -461,7 +461,7 @@ describe("observable service health", () => {
     await metric(testEnv, "/fetch", "GET", 502, 125);
     await metric(testEnv, "origin", "PROVIDER", 502, 90);
     const status = await (await request("/status-data")).json<any>();
-    expect(status.version).toBe("2.3.0");
+    expect(status.version).toBe("2.4.0");
     expect(status.metrics.empty_searches).toBeGreaterThan(0);
     expect(status.metrics.errors).toBeGreaterThan(0);
     expect(

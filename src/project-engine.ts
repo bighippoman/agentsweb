@@ -1,3 +1,8 @@
+import {
+  cancelInvalidRuns,
+  liveRunGrant,
+  type AgentGrant,
+} from "./project-grant-policy.js";
 import type { Env, Document } from "./types.js";
 import type {
   RunRow,
@@ -16,7 +21,6 @@ import {
   ProjectError,
   budgetFor,
   bounded,
-  dailyReserve,
   reserveRun,
   canWork,
 } from "./project-budget.js";
@@ -187,7 +191,13 @@ export async function startRun(
   project: ProjectRow,
   input: any = {},
   automatic = false,
+  grant?: AgentGrant,
 ) {
+  if (
+    grant &&
+    (grant.profile !== "runner" || grant.project_revision !== project.revision)
+  )
+    throw new ProjectError("Runner grant no longer valid", 403);
   const plan = parsePlan(project);
   if (
     plan.status !== "accepted" ||
@@ -201,6 +211,8 @@ export async function startRun(
     .bind(project.id)
     .first<RunRow>();
   if (existing) {
+    if (grant && existing.agent_grant_id !== grant.id)
+      throw new ProjectError("Another principal owns this run", 403);
     if (existing.status === "paused" && input.resume === true) {
       const remaining =
         JSON.parse(existing.limits).max_seconds * 1000 - existing.elapsed_ms;
@@ -209,16 +221,19 @@ export async function startRun(
           "The paused run has no remaining time budget",
           409,
         );
-      await env.DB.prepare(
-        "UPDATE research_runs SET status='queued',active_since=NULL,deadline_at=NULL,updated_at=? WHERE id=? AND status='paused'",
+      const resumed = await env.DB.prepare(
+        `UPDATE research_runs SET status='queued',active_since=NULL,deadline_at=NULL,updated_at=?
+          WHERE id=? AND status='paused' AND ${liveRunGrant("research_runs")} RETURNING id`,
       )
-        .bind(Date.now(), existing.id)
-        .run();
-      await env.DB.prepare(
-        "UPDATE research_projects SET watch_paused=0 WHERE id=?",
-      )
-        .bind(project.id)
-        .run();
+        .bind(Date.now(), existing.id, Date.now())
+        .first();
+      if (!resumed) throw new ProjectError("Run is no longer resumable", 409);
+      if (!grant)
+        await env.DB.prepare(
+          "UPDATE research_projects SET watch_paused=0 WHERE id=?",
+        )
+          .bind(project.id)
+          .run();
       const tasks = await env.DB.prepare(
         "SELECT id FROM research_tasks WHERE run_id=? AND status='pending'",
       )
@@ -235,38 +250,50 @@ export async function startRun(
   }
   if (input.resume)
     throw new ProjectError("There is no paused run to resume", 409);
-  if (
-    !(await dailyReserve(
+  const day = new Date().toISOString().slice(0, 10),
+    maxRuns = bounded(Number(env.PROJECT_DAILY_RUNS), 30, 1, 100);
+  const limits = budgetFor(
       env,
-      "runs",
-      1,
-      bounded(Number(env.PROJECT_DAILY_RUNS), 30, 1, 100),
-    ))
-  )
-    throw new ProjectError("Daily research run budget reached", 429);
-  const limits = budgetFor(env, input.budget, JSON.parse(project.budget)),
+      grant ? undefined : input.budget,
+      JSON.parse(project.budget),
+    ),
     id = crypto.randomUUID(),
     now = Date.now();
   try {
+    // One transaction for the authorisation check, single-use receipt, daily
+    // budget and tasks. A denied start must never consume research capacity.
     const create = env.DB.prepare(
-      `INSERT INTO research_runs(id,project_id,plan_revision,status,limits,force_refresh,started_at,updated_at)
-      SELECT ?,?,?,'queued',?,?,?,? WHERE EXISTS(SELECT 1 FROM research_projects WHERE id=? AND plan_revision=? AND plan=? AND json_extract(plan,'$.status')='accepted')`,
+      `INSERT INTO research_runs(id,project_id,plan_revision,status,limits,force_refresh,started_at,updated_at,agent_grant_id)
+       SELECT ?,p.id,p.plan_revision,'queued',?,?,?,?,? FROM research_projects p
+       WHERE p.id=? AND p.plan_revision=? AND p.plan=? AND json_extract(p.plan,'$.status')='accepted'
+       AND NOT EXISTS(SELECT 1 FROM research_daily_budget WHERE day=? AND kind='runs' AND used>=?)
+       AND (? IS NULL OR EXISTS(SELECT 1 FROM research_agent_grants g
+          WHERE g.id=? AND g.project_id=p.id AND g.profile='runner' AND g.project_revision=p.revision
+          AND p.revision=? AND g.revoked_at IS NULL AND g.expires_at>?))`,
     ).bind(
       id,
-      project.id,
-      project.plan_revision,
       JSON.stringify(limits),
-      input.force_refresh === true ? 1 : 0,
+      !grant && input.force_refresh === true ? 1 : 0,
       now,
       now,
+      grant?.id ?? null,
       project.id,
       project.plan_revision,
       project.plan,
+      day,
+      maxRuns,
+      grant?.id ?? null,
+      grant?.id ?? null,
+      project.revision,
+      now,
     );
-    // A queued run must never exist without its resumable tasks. Queue sends
-    // happen afterward; failed sends can then be recovered from durable tasks.
     const inserted = await env.DB.batch([
       create,
+      env.DB.prepare(
+        `INSERT INTO research_daily_budget(day,kind,used)
+         SELECT ?,'runs',1 WHERE EXISTS(SELECT 1 FROM research_runs WHERE id=?)
+         ON CONFLICT(day,kind) DO UPDATE SET used=used+1`,
+      ).bind(day, id),
       ...plan.entities.map((entity) =>
         env.DB.prepare(
           `INSERT INTO research_tasks(id,run_id,entity_id,updated_at) SELECT ?,?,?,?
@@ -281,23 +308,49 @@ export async function startRun(
           project.plan_revision,
         ),
       ),
-      env.DB.prepare(
-        `UPDATE research_projects SET last_watch_at=?,watch_paused=CASE WHEN ?=0 THEN 0 ELSE watch_paused END,updated_at=? WHERE id=?
+      ...(grant
+        ? []
+        : [
+            env.DB.prepare(
+              `UPDATE research_projects SET last_watch_at=?,watch_paused=CASE WHEN ?=0 THEN 0 ELSE watch_paused END,updated_at=? WHERE id=?
         AND EXISTS(SELECT 1 FROM research_runs WHERE id=? AND project_id=?)`,
-      ).bind(now, automatic ? 1 : 0, now, project.id, id, project.id),
+            ).bind(now, automatic ? 1 : 0, now, project.id, id, project.id),
+          ]),
     ]);
-    if (!inserted[0].meta.changes)
+    if (!inserted[0].meta.changes) {
+      if (
+        await env.DB.prepare(
+          "SELECT 1 FROM research_daily_budget WHERE day=? AND kind='runs' AND used>=?",
+        )
+          .bind(day, maxRuns)
+          .first()
+      )
+        throw new ProjectError("Daily research run budget reached", 429);
       throw new ProjectError(
         "Research plan changed; reload before starting",
         409,
       );
+    }
   } catch (error) {
     const winner = await env.DB.prepare(
       "SELECT * FROM research_runs WHERE project_id=? AND status IN ('queued','running','paused')",
     )
       .bind(project.id)
       .first<RunRow>();
-    if (winner) return runView(env, winner);
+    if (winner) {
+      if (grant && winner.agent_grant_id !== grant.id)
+        throw new ProjectError("Another principal owns this run", 403);
+      return runView(env, winner);
+    }
+    if (
+      grant &&
+      (await env.DB.prepare(
+        "SELECT id FROM research_runs WHERE agent_grant_id=?",
+      )
+        .bind(grant.id)
+        .first())
+    )
+      throw new ProjectError("This grant already started a run", 409);
     if (error instanceof ProjectError) throw error;
     throw new ProjectError("Run could not be created", 503);
   }
@@ -314,27 +367,47 @@ export async function startRun(
       .first<RunRow>())!,
   );
 }
-export async function stopRun(env: Env, project: ProjectRow, cancel: boolean) {
+export async function stopRun(
+  env: Env,
+  project: ProjectRow,
+  cancel: boolean,
+  grant?: AgentGrant,
+) {
   const run = await env.DB.prepare(
     "SELECT * FROM research_runs WHERE project_id=? AND status IN ('queued','running','paused')",
   )
     .bind(project.id)
     .first<RunRow>();
-  await env.DB.prepare(
-    "UPDATE research_projects SET watch_paused=1,updated_at=? WHERE id=?",
+  if (
+    grant &&
+    (cancel || grant.profile !== "runner" || run?.agent_grant_id !== grant.id)
   )
-    .bind(Date.now(), project.id)
-    .run();
+    throw new ProjectError("Only your own delegated run may be paused", 403);
+  if (!grant)
+    await env.DB.prepare(
+      "UPDATE research_projects SET watch_paused=1,updated_at=? WHERE id=?",
+    )
+      .bind(Date.now(), project.id)
+      .run();
   if (!run) return { run: null };
   const now = Date.now(),
     elapsed =
       run.elapsed_ms +
       (run.active_since ? Math.max(0, now - run.active_since) : 0);
-  await env.DB.prepare(
-    "UPDATE research_runs SET status=?,elapsed_ms=?,active_since=NULL,deadline_at=NULL,updated_at=? WHERE id=? AND status IN ('queued','running','paused')",
+  const changed = await env.DB.prepare(
+    `UPDATE research_runs SET status=?,elapsed_ms=?,active_since=NULL,deadline_at=NULL,updated_at=?
+    WHERE id=? AND status IN ('queued','running','paused') AND (?=1 OR ${liveRunGrant("research_runs")}) RETURNING id`,
   )
-    .bind(cancel ? "cancelled" : "paused", elapsed, now, run.id)
-    .run();
+    .bind(
+      cancel ? "cancelled" : "paused",
+      elapsed,
+      now,
+      run.id,
+      grant ? 0 : 1,
+      now,
+    )
+    .first();
+  if (!changed) throw new ProjectError("Run is no longer active", 409);
   if (cancel)
     await env.DB.prepare(
       "UPDATE research_tasks SET status='cancelled',lease_token=NULL,lease_until=NULL,updated_at=? WHERE run_id=? AND status IN ('pending','running')",
@@ -626,9 +699,14 @@ async function applyChoices(
   )
     .bind(project.id, task.entity_id)
     .all<CellRow>();
-  const guard =
-    "EXISTS(SELECT 1 FROM research_tasks t JOIN research_runs r ON r.id=t.run_id WHERE t.id=? AND t.lease_token=? AND t.lease_until>? AND r.status='running' AND r.plan_revision=?)";
-  const args = () => [task.id, token, Date.now(), project.plan_revision];
+  const guard = `EXISTS(SELECT 1 FROM research_tasks t JOIN research_runs r ON r.id=t.run_id WHERE t.id=? AND t.lease_token=? AND t.lease_until>? AND r.status='running' AND r.plan_revision=? AND ${liveRunGrant("r")})`;
+  const args = () => [
+    task.id,
+    token,
+    Date.now(),
+    project.plan_revision,
+    Date.now(),
+  ];
   const statements: D1PreparedStatement[] = [];
   for (const cell of cells.results) {
     const choice = choices.get(cell.criterion_id);
@@ -969,6 +1047,12 @@ export async function processProjectTask(env: Env, id: string): Promise<void> {
   }
 }
 export async function recoverProjectTasks(env: Env): Promise<void> {
+  await env.DB.batch([
+    ...cancelInvalidRuns(env),
+    env.DB.prepare(
+      "DELETE FROM research_agent_grants WHERE expires_at<=? OR revoked_at IS NOT NULL",
+    ).bind(Date.now()),
+  ]);
   await env.DB.prepare(
     "UPDATE research_runs SET status='budget_exhausted',error='Run time budget exhausted',updated_at=? WHERE status IN ('queued','running') AND deadline_at<?",
   )

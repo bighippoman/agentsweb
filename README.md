@@ -10,6 +10,10 @@ An evidence-based research workspace, readable web content and a searchable publ
 - [Service status](https://agentsweb.org/status)
 - [Daily public API benchmark](https://github.com/bighippoman/agentsweb/actions/workflows/benchmark.yml)
 
+## What changed in 2.4
+
+Give a research agent temporary access to a single project. The [grant guide](docs/agent-grants.md) covers read-only access, running one approved plan, exporting results and revocation. Use Intercept MCP 6.4.0 or later for delegated access.
+
 ## What changed in 2.3
 
 The fetch API reads public JSON, CSV and plain text directly. Document metadata identifies the original media type. A partial origin response cannot overwrite a complete cached document. Conditional refresh uses validators for the final resource that issued them.
@@ -64,6 +68,10 @@ Open [the workspace](https://agentsweb.org/workspace), enter a question, edit it
 The default run allows 12 source fetches, 180 active seconds and 16,000 model tokens. Service caps are 24 sources, 300 seconds and 32,000 model tokens per run; `max_ai_tokens: 0` disables models. The Queue advances bounded tasks and retains checkpoints. Pausing prevents new work from starting while an in-flight request may finish; resuming keeps the same run and remaining budget. Source scheduling and provider availability can affect completion. Usage estimates cover the configured model only, not all hosting costs.
 
 Models propose plans and interpret retrieved passages. Source text is untrusted data. The server checks every model-selected quote against its frozen source body, and labels model conclusions as inference. The evaluator receives the research question, requirements and source section, with candidates balanced across criteria. A model abstention remains a gap. Exact citation matching does not prove a source or interpretation is correct. If models or evidence are unavailable, the project reports that limitation and may return literal extracts or gaps.
+
+### Temporary access for agents
+
+Editors can issue expiring reader, runner and exporter keys from **Manage access**. A runner can start one approved research run and pause or resume its own work within the saved budget. The Worker enforces permissions even when the client changes. See [agent access, API, release order and local checks](docs/agent-grants.md).
 
 ### Project API
 
@@ -144,6 +152,8 @@ npx wrangler d1 migrations apply agentsweb-preview-index --env preview --remote
 npx wrangler deploy --env preview
 # After preview API and responsive-browser checks:
 npx wrangler d1 migrations apply agentsweb-index --remote
+npx wrangler deploy --env='' --var PROJECT_GRANT_ISSUANCE:paused
+# Verify the grant-aware API and sole queue consumer before enabling issuance.
 npx wrangler deploy --env=''
 ```
 
@@ -152,6 +162,8 @@ The `[ai]` binding enables Workers AI for bounded planning and evidence synthesi
 The `[browser]` binding enables Cloudflare Browser Run in production and preview without API-token secrets. Rendering follows a successful public HTML/Markdown origin response and repeats the URL, removal and robots checks; access denials do not trigger rendering. It uses at most three concurrent global D1 leases, an eight-second navigation timeout and a twelve-second action timeout. `BROWSER_DAILY_RENDERS` is an optional owner-configured daily attempt budget; 0 disables rendering. Preview sets 100, while production leaves it unset to preserve existing capacity under the public request limits, bounded concurrency and Cloudflare service limits. Failed attempts retain any daily reservation, and abandoned calls retain their lease until completion or its 45-second expiry. A late or incomplete result cannot replace the complete cached document.
 
 `ADMIN_SECRET` authorizes administrative routes. Optional secrets are `BRAVE_API_KEY` or `SEARXNG_URL` for search, and legacy `CF_API_TOKEN`/`CF_ACCOUNT_ID` for Browser Run REST fallback when the native binding is absent. Never commit their values. Migration `0004_research_collections.sql` is additive and initializes validation/scheduling fields for existing documents. Migration `0005_queue_recovery.sql` preserves and classifies expired legacy refresh records separately from active queue work. Additive migration `0006_research_projects.sql` adds private projects, runs, leased tasks, immutable evidence, proposals, readonly shares and budget accounting. Migration `0007_origin_representation.sql` binds origin validators to the checked final URL and retains the response media type; older documents remain readable and receive a full origin fetch before their validators are reused.
+
+Apply migration 0008 before deploying 2.4. Follow the [grant rollout and rollback procedure](docs/agent-grants.md#verify-and-release) before reverting to any version older than 2.4.
 
 Before deploying, retain the previous Worker version ID. Roll back code with `wrangler rollback <version-id>`; the additive D1 migration and legacy KV entries are retained. A rollback to v1 does not remove its original cache. Review pending Queue jobs when rolling back because the old Worker has no Queue handler.
 

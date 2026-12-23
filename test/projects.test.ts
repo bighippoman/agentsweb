@@ -47,11 +47,14 @@ async function request(
   data?: any,
   token?: string,
   custom: Env = bindings,
+  grantProfile?: string,
 ) {
   const headers = new Headers({
     "CF-Connecting-IP": `projects-test-${++sequence}`,
   });
   if (token) headers.set("Authorization", `Bearer ${token}`);
+  if (grantProfile !== undefined)
+    headers.set("X-Agentsweb-Grant", grantProfile);
   const ctx = createExecutionContext(),
     response = await worker.fetch(
       new Request("https://agentsweb.org" + path, {
@@ -1536,6 +1539,379 @@ describe("private research workspace", () => {
     expect(cancelled.run.status).toBe("cancelled");
     expect(cancelled.cells.map((c: any) => c.value)).toEqual(
       first.cells.map((c: any) => c.value),
+    );
+  });
+});
+
+describe("delegated project capabilities", () => {
+  let owner: { id: string; token: string };
+  let root: string;
+  type Grant = {
+    token: string;
+    profile: string;
+    grant_id: string;
+    expires_at: string;
+  };
+  const issue = async (profile: string) => {
+    const response = await request(
+      root + "/grants",
+      "POST",
+      { profile, ttl_seconds: 3600 },
+      owner.token,
+    );
+    expect(response.status).toBe(201);
+    return response.json<Grant>();
+  };
+  const act = (grant: Grant, path = "", method = "GET", data?: unknown) =>
+    request(root + path, method, data, grant.token, bindings, grant.profile);
+  const revoke = (grant: Grant) =>
+    request(
+      root + "/grants/" + grant.grant_id,
+      "DELETE",
+      undefined,
+      owner.token,
+    );
+  const usage = () =>
+    env.DB.prepare(
+      "SELECT COALESCE(SUM(used),0) AS n FROM research_daily_budget WHERE kind='runs'",
+    ).first<number>("n");
+  const expire = async (grant: Grant) => {
+    await env.DB.prepare(
+      "UPDATE research_agent_grants SET created_at=?,expires_at=? WHERE id=?",
+    )
+      .bind(Date.now() - 60001, Date.now() - 1, grant.grant_id)
+      .run();
+  };
+  beforeEach(async () => {
+    // These fixtures share a local D1 across the file. Give each case a fresh daily run budget.
+    await env.DB.prepare(
+      "DELETE FROM research_daily_budget WHERE kind='runs'",
+    ).run();
+    vi.stubGlobal("console", { ...console, info: vi.fn() });
+    owner = await create();
+    root = "/projects/" + owner.id;
+    await plan(owner);
+  });
+
+  it("can suspend issuance without preventing revocation or editor access", async () => {
+    const grant = await issue("reader");
+    for (const value of [undefined, "paused"]) {
+      const paused = { ...bindings, PROJECT_GRANT_ISSUANCE: value };
+      const response = await request(
+        root + "/grants", "POST", { profile: "runner", ttl_seconds: 600 }, owner.token, paused,
+      );
+      expect(response.status).toBe(503);
+      expect((await request(root, "GET", undefined, owner.token, paused)).status).toBe(200);
+      expect((await request(root + "/grants", "GET", undefined, owner.token, paused)).status).toBe(200);
+      expect((await request(
+        root + "/grants/" + grant.grant_id, "DELETE", undefined, owner.token, paused,
+      )).status).toBe(200);
+    }
+    expect((await act(grant)).status).toBe(401);
+  });
+  afterEach(() => {
+    vi.restoreAllMocks();
+  });
+
+  it.each(["reader", "runner", "exporter"])(
+    "checks each workspace operation for %s",
+    async (profile) => {
+      const initial = await run(owner);
+      const evidence = initial.cells.find((c: any) => c.evidence_ids.length)
+        ?.evidence_ids[0];
+      expect(evidence).toBeTruthy();
+      const g = await issue(profile);
+      const before = await usage();
+      const write = profile === "runner";
+      const rows: [string, string, string, number][] = [
+        ["create", "POST", "/projects", 403],
+        ["get", "GET", root, 200],
+        ["update", "PATCH", root, 403],
+        ["plan", "POST", root + "/plan", 403],
+        ["set_plan", "PUT", root + "/plan", 403],
+        ["run", "POST", root + "/run", write ? 202 : 403],
+        ["pause", "POST", root + "/pause", write ? 200 : 403],
+        ["cancel", "POST", root + "/cancel", 403],
+        ["evidence", "GET", root + "/evidence/" + evidence, 200],
+        ["review", "POST", root + "/review", 403],
+        ["share", "POST", root + "/share", 403],
+        ["revoke_share", "DELETE", root + "/share/" + crypto.randomUUID(), 403],
+        ["export", "GET", root + "/export", profile === "exporter" ? 200 : 403],
+      ];
+      for (const [name, method, url, status] of rows) {
+        const res = await request(
+          url,
+          method,
+          undefined,
+          g.token,
+          bindings,
+          g.profile,
+        );
+        expect(res.status, name).toBe(status);
+        const content = await res.text();
+        expect(content).not.toContain("EDITOR PRIVATE NOTE");
+        expect(content).not.toContain(owner.token);
+        expect(content).not.toContain(g.token);
+        if (status < 300)
+          expect(res.headers.get("X-Agentsweb-Grant")).toBe(profile);
+        if (name === "get")
+          expect(JSON.parse(content)).toMatchObject({
+            access: "agent",
+            profile,
+            id: owner.id,
+          });
+      }
+      for (const format of ["csv", "markdown"]) {
+        const response = await act(g, "/export?format=" + format);
+        expect(response.status).toBe(profile === "exporter" ? 200 : 403);
+        if (profile === "exporter")
+          expect(response.headers.get("X-Agentsweb-Grant")).toBe(profile);
+        expect(await response.text()).not.toContain("EDITOR PRIVATE NOTE");
+      }
+      expect(await usage()).toBe(before + (write ? 1 : 0));
+      expect((await snapshot(owner)).notes).toBe("EDITOR PRIVATE NOTE");
+      expect((await act(g, "", "DELETE")).status).toBe(403);
+      expect((await act(g, "/grants")).status).toBe(403);
+      expect((await act(g, "/grants", "POST", {})).status).toBe(403);
+      expect((await act(g, "/grants/" + g.grant_id, "DELETE")).status).toBe(
+        403,
+      );
+      expect((await act(g, "/unrecognised")).status).toBe(404);
+      expect((await act(g, "/run/" + crypto.randomUUID(), "POST")).status).toBe(
+        403,
+      );
+    },
+  );
+  it("binds keys to the correct project, credential class and profile and never exports a secret", async () => {
+    const g = await issue("reader");
+    const other = await create();
+    const viewer = await (
+      await request(root + "/share", "POST", undefined, owner.token)
+    ).json<any>();
+    expect(
+      (
+        await request(
+          "/projects/" + other.id,
+          "GET",
+          undefined,
+          g.token,
+          bindings,
+          g.profile,
+        )
+      ).status,
+    ).toBe(401);
+    expect((await request(root, "GET", undefined, g.token)).status).toBe(401);
+    expect((await act({ ...g, profile: "exporter" }, "/export")).status).toBe(
+      401,
+    );
+    for (const token of [owner.token, viewer.token])
+      expect((await act({ ...g, token })).status).toBe(401);
+    expect(
+      (await request(root + "/grants", "GET", undefined, viewer.token)).status,
+    ).toBe(403);
+    const listing = await (
+      await request(root + "/grants", "GET", undefined, owner.token)
+    ).text();
+    expect(listing).toContain(g.grant_id);
+    const stored = await env.DB.prepare(
+      "SELECT * FROM research_agent_grants WHERE id=?",
+    )
+      .bind(g.grant_id)
+      .first();
+    const logs = vi.mocked(console.info).mock.calls.flat().join("\n");
+    expect(logs).toContain('"result":"denied"');
+    for (const value of [
+      owner.token,
+      g.token,
+      viewer.token,
+      "EDITOR PRIVATE NOTE",
+      owner.id + "/",
+    ])
+      expect(logs + listing + JSON.stringify(stored)).not.toContain(value);
+    const second = await issue("reader");
+    expect((await revoke(g)).status).toBe(200);
+    expect((await act(g)).status).toBe(401);
+    expect((await act(second)).status).toBe(200);
+    expect((await snapshot(owner)).access).toBe("editor");
+    await expire(second);
+    expect((await act(second)).status).toBe(401);
+  });
+  it("prevents invalid grants, unapproved plans and excessive active grants", async () => {
+    for (const body of [
+      null,
+      [],
+      { profile: "admin", ttl_seconds: 3600 },
+      { profile: "reader", ttl_seconds: 1 },
+      { profile: "reader", ttl_seconds: 86401 },
+      { profile: "reader", ttl_seconds: 60, private: true },
+    ])
+      expect(
+        (await request(root + "/grants", "POST", body, owner.token)).status,
+      ).toBe(400);
+    const draft = await create();
+    expect(
+      (
+        await request(
+          "/projects/" + draft.id + "/grants",
+          "POST",
+          { profile: "runner", ttl_seconds: 3600 },
+          draft.token,
+        )
+      ).status,
+    ).toBe(409);
+    const first = await issue("reader");
+    for (let i = 1; i < 10; i++) await issue("reader");
+    expect(
+      (
+        await request(
+          root + "/grants",
+          "POST",
+          { profile: "reader", ttl_seconds: 60 },
+          owner.token,
+        )
+      ).status,
+    ).toBe(409);
+    await revoke(first);
+    await issue("reader");
+  });
+  it("permits just one budgeted run, keeps watch settings intact and isolates runner controls", async () => {
+    const g = await issue("runner"),
+      other = await issue("runner");
+    const before = await usage();
+    for (const body of [
+      { force_refresh: true },
+      { budget: { max_ai_tokens: 123 } },
+      { resume: false },
+      null,
+      [],
+    ])
+      expect((await act(g, "/run", "POST", body)).status).toBe(400);
+    expect(await usage()).toBe(before);
+    const results = await Promise.all([
+      act(g, "/run", "POST", {}),
+      act(g, "/run", "POST", {}),
+    ]);
+    const [a, b] = await Promise.all(results.map((r) => r.json<any>()));
+    expect(a.run.id).toBe(b.run.id);
+    expect(a.run.limits).toMatchObject({ max_ai_tokens: 0, max_sources: 4 });
+    expect((await act(other, "/pause", "POST")).status).toBe(403);
+    expect((await act(g, "/pause", "POST")).status).toBe(200);
+    expect((await snapshot(owner)).watch_paused).toBe(false);
+    expect((await act(other, "/run", "POST", { resume: true })).status).toBe(
+      403,
+    );
+    expect((await act(g, "/run", "POST", { resume: true })).status).toBe(202);
+    await drain();
+    expect((await snapshot(owner)).run.status).toBe("completed");
+    expect((await act(g, "/run", "POST")).status).toBe(409);
+    expect(await usage()).toBe(before + 1);
+    expect((await request(root + "/run", "POST", {}, owner.token)).status).toBe(
+      202,
+    );
+    expect((await act(other, "/pause", "POST")).status).toBe(403);
+    expect((await snapshot(owner)).run.status).toBe("queued");
+  });
+  it.each(["revoke", "expire", "revision"])(
+    "stops queued work after %s",
+    async (change) => {
+      const g = await issue("runner");
+      expect((await act(g, "/run", "POST")).status).toBe(202);
+      if (change === "revoke") await revoke(g);
+      if (change === "expire") await expire(g);
+      if (change === "revision")
+        await request(
+          root,
+          "PATCH",
+          { budget: { max_sources: 12 } },
+          owner.token,
+        );
+      expect((await act(g)).status).toBe(401);
+      await drain();
+      expect(fetch).not.toHaveBeenCalled();
+      expect((await snapshot(owner)).run).toMatchObject({
+        status: "cancelled",
+        fetches_used: 0,
+      });
+    },
+  );
+  it("rejects stale grant requests and does not debit a full daily quota", async () => {
+    const revision = (await snapshot(owner)).revision;
+    const changes = await request(
+      root,
+      "PATCH",
+      { budget: { max_sources: 9 } },
+      owner.token,
+    );
+    expect(changes.status).toBe(200);
+    expect(
+      (
+        await request(
+          root + "/grants",
+          "POST",
+          { profile: "runner", ttl_seconds: 3600, expected_revision: revision },
+          owner.token,
+        )
+      ).status,
+    ).toBe(409);
+    const g = await issue("runner");
+    const lowLimit = { ...bindings, PROJECT_DAILY_RUNS: "1" } as Env;
+    expect(await dailyReserve(lowLimit, "runs", 1, 1)).toBe(true);
+    const response = await request(
+      root + "/run",
+      "POST",
+      {},
+      g.token,
+      lowLimit,
+      "runner",
+    );
+    expect(response.status).toBe(429);
+    expect(await usage()).toBe(1);
+    expect((await snapshot(owner)).run).toBeNull();
+    expect(messages).toHaveLength(0);
+  });
+  it("stops a delegated run while the first source is in flight", async () => {
+    // Use a distinct, uncached fixture to exercise an actual outbound wait.
+    const accepted = await request(
+      root + "/plan",
+      "PUT",
+      {
+        entities: [
+          { name: "Cedar", url: "https://cedar-revocation.example.org/guide" },
+        ],
+        criteria: [{ name: "Monthly price", description: "Price per month" }],
+      },
+      owner.token,
+    );
+    expect(accepted.status).toBe(200);
+    const g = await issue("runner");
+    const response = await act(g, "/run", "POST", {});
+    expect(response.status).toBe(202);
+    let revocations = 0;
+    vi.mocked(fetch).mockImplementation(async (input) => {
+      if (String(input).endsWith("/robots.txt"))
+        return new Response("User-agent: *\nAllow: /");
+      if (!revocations++) await revoke(g);
+      return new Response(markdown("Cedar"), {
+        headers: { "Content-Type": "text/markdown" },
+      });
+    });
+    await drain();
+    const state = await snapshot(owner);
+    expect(revocations).toBe(1);
+    expect(state.run.status).toBe("cancelled");
+    expect(state.cells.every((c: any) => c.revision === 0 && !c.value)).toBe(
+      true,
+    );
+  });
+  it("reclaims expired paused runs at recovery and retains history", async () => {
+    const g = await issue("runner");
+    await act(g, "/run", "POST");
+    await act(g, "/pause", "POST");
+    await expire(g);
+    await recoverProjectTasks(bindings);
+    expect((await snapshot(owner)).run.status).toBe("cancelled");
+    expect((await request(root + "/run", "POST", {}, owner.token)).status).toBe(
+      202,
     );
   });
 });

@@ -363,7 +363,7 @@ export async function runView(env: Env, run: RunRow | null) {
 export async function projectSnapshot(
   env: Env,
   project: ProjectRow,
-  access: "editor" | "viewer",
+  access: "editor" | "viewer" | "agent",
 ) {
   const [cells, proposals, run, shares] = await Promise.all([
     env.DB.prepare(
