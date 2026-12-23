@@ -31,6 +31,7 @@ export interface Env {
       options?: { signal?: AbortSignal },
     ): Promise<any>;
   };
+  PROJECT_GRANT_ISSUANCE?: string;
   PROJECT_DAILY_AI_TOKENS?: string;
   PROJECT_MAX_RUN_AI_TOKENS?: string;
   PROJECT_MAX_RUN_SOURCES?: string;

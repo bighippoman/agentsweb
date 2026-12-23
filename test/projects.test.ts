@@ -1592,6 +1592,23 @@ describe("delegated project capabilities", () => {
     root = "/projects/" + owner.id;
     await plan(owner);
   });
+
+  it("can suspend issuance without preventing revocation or editor access", async () => {
+    const grant = await issue("reader");
+    for (const value of [undefined, "paused"]) {
+      const paused = { ...bindings, PROJECT_GRANT_ISSUANCE: value };
+      const response = await request(
+        root + "/grants", "POST", { profile: "runner", ttl_seconds: 600 }, owner.token, paused,
+      );
+      expect(response.status).toBe(503);
+      expect((await request(root, "GET", undefined, owner.token, paused)).status).toBe(200);
+      expect((await request(root + "/grants", "GET", undefined, owner.token, paused)).status).toBe(200);
+      expect((await request(
+        root + "/grants/" + grant.grant_id, "DELETE", undefined, owner.token, paused,
+      )).status).toBe(200);
+    }
+    expect((await act(grant)).status).toBe(401);
+  });
   afterEach(() => {
     vi.restoreAllMocks();
   });

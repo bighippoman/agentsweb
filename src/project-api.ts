@@ -284,6 +284,8 @@ export async function projectRoute(
       if (method === "GET" && !itemId)
         return reply(await listGrants(env, project));
       if (method === "POST" && !itemId) {
+        if (env.PROJECT_GRANT_ISSUANCE !== "enabled")
+          throw new ProjectError("New grants are temporarily unavailable", 503);
         if (!(await projectRateLimit(env, ip, "grant", 20)))
           throw new ProjectError("Grant creation limit reached", 429);
         return reply(

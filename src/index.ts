@@ -165,7 +165,7 @@ async function stats(env: Env) {
     rejected: values.rejected ?? 0,
     counters_since: "2026-11-02",
     search: "D1 FTS5",
-    version: "2.3.0",
+    version: "2.4.0",
   };
 }
 

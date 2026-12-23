@@ -94,6 +94,8 @@ name = "grant-check"
 main = "src/index.ts"
 compatibility_date = "2026-05-01"
 compatibility_flags = ["nodejs_compat"]
+[vars]
+PROJECT_GRANT_ISSUANCE = "enabled"
 [[kv_namespaces]]
 binding = "CACHE"
 id = "00000000000000000000000000000001"

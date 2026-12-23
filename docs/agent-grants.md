@@ -2,7 +2,7 @@
 
 In the workspace, open a project as its editor, choose **Manage access**, then **Give an AI agent temporary access**. Start with **Read only**. Choose a lifetime and create the key. Copy the one-time private JSON to the secret environment value `INTERCEPT_AGENT_GRANTS` of a dedicated Intercept process. Restart that process. Keep the value out of prompts, shell history, git, screenshots and project descriptions. Clear the clipboard after transferring the value. Closing the panel discards the UI’s copy. A lost value needs revocation and replacement.
 
-The public registry and the live Worker must both support this feature before you use it with real data. Use the two local branches together for development. An older Intercept build might ignore the new setting. Never give that process editor credentials.
+Use Agentsweb 2.4.0 and Intercept MCP 6.4.0 or newer. Verify that `intercept-mcp doctor --offline` reports delegated mode before connecting. An older Intercept build might ignore the new setting. Never give that process editor credentials.
 
 ## Which permissions to grant
 
@@ -40,6 +40,6 @@ Run `npm run check` for type checking, the local Worker suite and simulated brow
 node scripts/verify-agent-grants/verify.mjs . ../intercept
 ```
 
-Use a local or preview database for rehearsal. Apply migration `0008_agent_grants.sql` before switching the Worker and queue consumer. Confirm all consumers understand grants before issuing any. Check a normal read, a refused share, a successful revocation and a denied follow-up read with a synthetic project. Check that the original editor and a separate reader still work. Then roll out the compatible Intercept client.
+Use a local or preview database for rehearsal. Apply migration `0008_agent_grants.sql` before switching the Worker and queue consumer. On the first upgrade deploy with `--var PROJECT_GRANT_ISSUANCE:paused`. Only the explicit value `enabled` permits creation. Verify the new version serves all traffic, including the only consumer on the queue. Redeploy with the checked-in settings to enable issuance. Check a normal read, a refused share, a successful revocation and a denied follow-up read with a synthetic project. Check that the original editor and a separate reader still work. Then roll out the compatible Intercept client.
 
-Before rolling back to a consumer that lacks grant checks, stop new delegation and revoke all active grants. Verify that no grant-owned runs remain queued, running or paused. Leave the additive migration in place. An old consumer must never resume delegated work after the new checks have been removed.
+Before rolling back to a consumer that lacks grant checks, deploy the grant-aware version with `--var PROJECT_GRANT_ISSUANCE:paused` and revoke all active grants. Verify that no grant-owned runs remain queued, running or paused. Leave the additive migration in place. An old consumer must never resume delegated work after the new checks have been removed.
