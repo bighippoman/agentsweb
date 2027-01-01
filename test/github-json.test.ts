@@ -210,3 +210,30 @@ it("exposes the upstream wait in both the API failure and Retry-After", async ()
   });
   expect(requests).toHaveLength(1);
 });
+
+it("does not attribute a local cooldown to a new GitHub response", async () => {
+  const requests = mockOrigin(repo);
+  const getByName = () => ({
+    fetch: async () =>
+      new Response(null, {
+        status: 429,
+        headers: { "Retry-After": "75", "X-Agentsweb-Cooldown": "1" },
+      }),
+  });
+  const onFailure = vi.fn();
+  expect(
+    await fetchDocument(
+      { ...bindings, GITHUB_REPOSITORIES: { getByName } as any },
+      repo,
+      { ...refresh, onFailure },
+    ),
+  ).toBeNull();
+  const failure = onFailure.mock.calls[0][0];
+  expect(failure).toMatchObject({
+    stage: "provider",
+    code: "rate_limited",
+    retry_after_seconds: 75,
+  });
+  expect(failure.http_status).toBeUndefined();
+  expect(requests).toHaveLength(0);
+});

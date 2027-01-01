@@ -70,6 +70,7 @@ it.each([
       const worker = new GitHubRepositories(ctx, env);
       const limited = await worker.fetch(new Request(numeric));
       expect(limited.status).toBe(429);
+      expect(limited.headers.get("X-Agentsweb-Cooldown")).toBe("1");
       expect(limited.headers.get("Retry-After")).toBe(String(wait - 1));
       expect(origin).toHaveBeenCalledTimes(1);
       clock.mockReturnValue(start + wait * 1000);

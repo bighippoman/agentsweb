@@ -68,6 +68,7 @@ export class GitHubRepositories extends DurableObject<Env> {
           status: 429,
           headers: {
             "Retry-After": String(Math.ceil((until - Date.now()) / 1000)),
+            "X-Agentsweb-Cooldown": "1",
           },
         });
       pending = this.read(url.href, headers).finally(() =>
@@ -131,6 +132,7 @@ export class GitHubRepositories extends DurableObject<Env> {
     }
     const result = new Headers(response.headers);
     result.delete("set-cookie");
+    result.delete("x-agentsweb-cooldown");
     if (body === null) result.delete("content-length");
     return { body, status: response.status, headers: result };
   }

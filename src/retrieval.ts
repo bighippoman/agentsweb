@@ -290,16 +290,19 @@ export async function retrieve(
             new URL(response.url).origin === "https://api.github.com"
               ? githubDelay(response.status, response.headers)
               : null;
-          if (delay !== null)
+          if (delay !== null) {
+            const paused = response.headers.get("x-agentsweb-cooldown") === "1";
             throw new RetrievalError({
               code: "rate_limited",
-              stage: "origin",
+              stage: paused ? "provider" : "origin",
               message: "GitHub has temporarily limited public API requests",
               retryable: true,
-              http_status: response.status,
-              content_type: ct,
+              ...(paused
+                ? {}
+                : { http_status: response.status, content_type: ct }),
               retry_after_seconds: delay,
             });
+          }
           if ([401, 403, 451].includes(response.status))
             throw new RetrievalError({
               code: "access_denied",
