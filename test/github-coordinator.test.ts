@@ -1,6 +1,6 @@
 import { env, runInDurableObject } from "cloudflare:test";
 import { afterEach, expect, it, vi } from "vitest";
-import { GitHubRepositories, isRepository } from "../src/github";
+import { GitHubRepositories, isRepository, githubDelay } from "../src/github";
 
 const repo = "https://api.github.com/repos/example/project";
 const numeric = "https://api.github.com/repositories/123";
@@ -191,7 +191,24 @@ it("never sends a lone token or publishes private or unexpected app responses", 
     const result = await read("app:secret");
     expect(result.status).toBe(403);
     expect(await result.text()).toBe("");
+    origin.mockResolvedValueOnce(
+      Response.json({ private: true, visibility: "private" }, { status: 202 }),
+    );
+    expect((await read("app:secret")).status).toBe(403);
     origin.mockResolvedValueOnce(new Response("<html>Login</html>"));
     expect((await read("app:secret")).status).toBe(403);
   });
+});
+
+it("keeps a valid retry delay when the reset time is malformed", () => {
+  expect(
+    githubDelay(
+      403,
+      new Headers({
+        "X-RateLimit-Remaining": "0",
+        "X-RateLimit-Reset": "unavailable",
+        "Retry-After": "305",
+      }),
+    ),
+  ).toBe(305);
 });

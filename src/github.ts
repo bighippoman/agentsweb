@@ -26,7 +26,10 @@ export function githubDelay(status: number, headers: Headers): number | null {
   if (status !== 429 && !(status === 403 && (exhausted || retry !== null)))
     return null;
   const reset = exhausted ? Number(headers.get("x-ratelimit-reset")) : 0;
-  const seconds = Math.max(retry ?? 0, Math.ceil(reset - Date.now() / 1000));
+  const seconds = Math.max(
+    retry !== null && Number.isSafeInteger(retry) ? retry : 0,
+    Number.isSafeInteger(reset) ? Math.ceil(reset - Date.now() / 1000) : 0,
+  );
   return Number.isSafeInteger(seconds) && seconds > 0 ? seconds : 60;
 }
 
@@ -115,11 +118,11 @@ export class GitHubRepositories extends DurableObject<Env> {
     if (body === null) await response.body?.cancel();
     // OAuth app client authentication supports public data only. Fail closed
     // if an unexpected non-public representation ever reaches the binding.
-    if (client && response.status === 200) {
+    if (client && response.ok) {
+      if (response.status !== 200 || !body)
+        return { status: 403, headers: new Headers(), body: null };
       try {
-        const data = JSON.parse(
-          new TextDecoder().decode(body ?? new ArrayBuffer(0)),
-        );
+        const data = JSON.parse(new TextDecoder().decode(body));
         if (data?.private !== false || data.visibility !== "public")
           return { status: 403, headers: new Headers(), body: null };
       } catch {
