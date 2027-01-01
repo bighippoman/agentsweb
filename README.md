@@ -30,8 +30,8 @@ When retrieval cannot produce a document, `/fetch` returns HTTP 502 with `comple
 
 ```sh
 curl -G 'https://agentsweb.org/fetch' \
-  --data-urlencode 'url=https://agentsweb.org/docs' \
-  --data-urlencode 'expected_text=Read cached content'
+  --data-urlencode 'url=https://docs.python.org/3/tutorial/controlflow.html' \
+  --data-urlencode 'expected_text=More Control Flow Tools'
 ```
 
 ## Research workspaces in 2.2
@@ -183,7 +183,9 @@ The `[browser]` binding enables Cloudflare Browser Run in production and preview
 
 When upgrading from before 2.4, follow the [grant rollout and rollback procedure](docs/agent-grants.md#verify-and-release) for migration 0008 and paused grant issuance before serving new grants. Follow that procedure before reverting to a version older than 2.4.
 
-For 2.4.1, verify both production triggers and exactly one consumer on `agentsweb-revalidate`. Compare queue exceptions, failed deliveries and D1 rows read across multiple refresh and cleanup runs. Check that the oldest active job drops below 30 minutes. If rolling back to 2.4.0, first restore the original single `*/15 * * * *` trigger and allow it to propagate. Otherwise the previous Worker will run its entire refresh and cleanup routine on both schedules.
+For 2.4.1, verify both production triggers and exactly one consumer on `agentsweb-revalidate`. Compare queue exceptions, failed deliveries and D1 rows read across multiple refresh and cleanup runs. Filter Cloudflare by deployment time and Worker version so earlier exceptions in the 24-hour chart stay out of the comparison. Check that the oldest active job drops below 30 minutes and that both the live queue and the dead-letter queue are accounted for. Run the [public API benchmark](https://github.com/bighippoman/agentsweb/actions/workflows/benchmark.yml) once recovery completes.
+
+If rolling back to 2.4.0, first restore the original single `*/15 * * * *` trigger and allow it to propagate. Otherwise the previous Worker will run its entire refresh and cleanup routine on both schedules.
 
 Before deploying, retain the previous Worker version ID. Roll back code with `wrangler rollback <version-id>`; the additive D1 migration and legacy KV entries are retained. A rollback to v1 does not remove its original cache. Review pending Queue jobs when rolling back because the old Worker has no Queue handler.
 
