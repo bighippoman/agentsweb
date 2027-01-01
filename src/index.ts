@@ -388,6 +388,7 @@ async function handle(
     }
     let failure: RetrievalFailure | undefined;
     const result = await fetchDocument(env, target, {
+      colo: request.cf?.colo,
       expectedText,
       onFailure: reason => { failure = reason; },
       maxAge:
@@ -514,6 +515,7 @@ async function handle(
     const results = await Promise.all(
       found.results.map(async (r) => {
         const value = await fetchDocument(env, r.url, {
+          colo: request.cf?.colo,
           signal: request.signal,
         });
         if (!value)

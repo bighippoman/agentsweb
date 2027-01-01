@@ -237,3 +237,58 @@ it("does not attribute a local cooldown to a new GitHub response", async () => {
   expect(failure.http_status).toBeUndefined();
   expect(requests).toHaveLength(0);
 });
+
+it("isolates anonymous waits by trusted Cloudflare colo and keeps app quotas global", async () => {
+  const seen: string[] = [];
+  const getByName = (name: string) => ({
+    fetch: async () => {
+      seen.push(name);
+      return new Response(null, {
+        status: 429,
+        headers: { "Retry-After": "20" },
+      });
+    },
+  });
+  const requests = mockOrigin(repo);
+  const call = async (colo?: string, client?: string) => {
+    const ctx = createExecutionContext();
+    const url = new URL("https://agentsweb.org/fetch");
+    url.search = new URLSearchParams({
+      url: repo,
+      refresh: "true",
+      colo: "LHR",
+    }).toString();
+    const request = new Request(url, {
+      headers: { "CF-Ray": "client-LHR", "X-Colo": "LHR" },
+      cf: { colo },
+    });
+    const result = await worker.fetch(
+      request,
+      {
+        ...bindings,
+        GITHUB_REPOSITORIES: { getByName } as any,
+        GITHUB_PUBLIC_CLIENT: client,
+      },
+      ctx,
+    );
+    await waitOnExecutionContext(ctx);
+    expect(result.status).toBe(502);
+  };
+  await call("ORD");
+  await call("DFW");
+  await call("ORD");
+  await call("invalid");
+  await call();
+  await call("ORD", "app:secret");
+  await call("DFW", "app:secret");
+  expect(seen).toEqual([
+    "anonymous-repositories:ORD",
+    "anonymous-repositories:DFW",
+    "anonymous-repositories:ORD",
+    "public-repositories",
+    "public-repositories",
+    "public-repositories",
+    "public-repositories",
+  ]);
+  expect(requests).toHaveLength(0);
+});

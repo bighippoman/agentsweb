@@ -1,4 +1,4 @@
-import { githubDelay, isRepository } from "./github.js";
+import { githubDelay, repositoryFetcher } from "./github.js";
 import { safeFetch, publicUrl } from "./transport.js";
 import { robotsAllows, robotsPathAllowed } from "./robots.js";
 import { publicSitePage, siteRobots } from "./site.js";
@@ -93,6 +93,7 @@ export async function retrieve(
     allowArchive?: boolean;
     previous?: Document | null;
     expectedText?: string;
+    colo?: unknown;
     onFailure?: (failure: RetrievalFailure) => void;
   } = {},
 ): Promise<LiveResult | null> {
@@ -233,11 +234,7 @@ export async function retrieve(
             {
               beforeRequest: allowed,
               fetcherForUrl: (target) =>
-                isRepository(new URL(target))
-                  ? env.GITHUB_REPOSITORIES?.getByName("public-repositories", {
-                      locationHint: "wnam",
-                    })
-                  : undefined,
+                repositoryFetcher(env, target, options.colo),
               localResponse: (target) => {
                 const location = new URL(target);
                 if (!local(location)) return;
@@ -461,6 +458,7 @@ export async function fetchDocument(
     allowArchive?: boolean;
     recordAccess?: boolean;
     expectedText?: string;
+    colo?: unknown;
     onFailure?: (failure: RetrievalFailure) => void;
   } = {},
 ): Promise<{ doc: Document; cached: boolean } | null> {

@@ -35,7 +35,20 @@ export function githubDelay(status: number, headers: Headers): number | null {
 
 type Snapshot = { body: ArrayBuffer | null; status: number; headers: Headers };
 
-// One coordinator per deployment, independent of the caller's edge location.
+// GitHub limits anonymous reads by originating IP and app reads by client.
+// Only Cloudflare's request.cf metadata selects the local coordinator. Never
+// change locations to retry a failure. Background jobs have no inbound colo.
+export function repositoryFetcher(env: Env, target: string, colo: unknown) {
+  if (!env.GITHUB_REPOSITORIES || !isRepository(new URL(target))) return;
+  const local =
+    !env.GITHUB_PUBLIC_CLIENT &&
+    typeof colo === "string" &&
+    /^[A-Z]{3}$/.test(colo);
+  return env.GITHUB_REPOSITORIES.getByName(
+    local ? `anonymous-repositories:${colo}` : "public-repositories",
+  );
+}
+
 // Only the quota deadline persists. A new refresh after a completed request
 // must always contact GitHub, even if the caller already has a cached body.
 export class GitHubRepositories extends DurableObject<Env> {

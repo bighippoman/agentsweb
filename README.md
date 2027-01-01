@@ -12,7 +12,7 @@ An evidence-based research workspace, readable web content and a searchable publ
 
 ## What changed in 2.4.3
 
-Agentsweb now coordinates public GitHub repository metadata requests across Cloudflare locations. Simultaneous reads with identical URLs and validators share one request. A later forced refresh still contacts GitHub and can revalidate the stored JSON with an ETag.
+Agentsweb coordinates anonymous GitHub repository metadata requests by Cloudflare location. One location’s cooldown no longer stops reads everywhere. Within each quota, simultaneous reads with identical URLs and validators share one request. A later forced refresh still contacts GitHub and can revalidate the stored JSON with an ETag.
 
 Try a fresh read of this repository.
 
@@ -195,7 +195,7 @@ npx wrangler queues create agentsweb-preview-revalidate-dlq --env preview --mess
 npx wrangler queues create agentsweb-revalidate-dlq --env='' --message-retention-period-secs 604800
 ```
 
-When upgrading from 2.4.x, keep the project access settings and verify the queue consumer and cron triggers. Version 2.4.3 adds no D1 tables. Wrangler applies the `github-repositories-v1` Durable Object migration on first deployment. The `GITHUB_REPOSITORIES` binding uses one coordinator in each environment. Only the quota deadline persists there. Cached documents still use D1 and KV.
+When upgrading from 2.4.x, keep the project access settings and verify the queue consumer and cron triggers. Version 2.4.3 adds no D1 tables. Wrangler applies the `github-repositories-v1` Durable Object migration on first deployment. The `GITHUB_REPOSITORIES` binding groups anonymous reads by the Cloudflare location in `request.cf.colo`. Background tasks without a location share a coordinator. A configured OAuth client uses a single coordinator per environment across all locations. Only the quota deadline persists there. Cached documents still use D1 and KV.
 
 For a dedicated [GitHub public API allowance](https://docs.github.com/en/rest/using-the-rest-api/rate-limits-for-the-rest-api#primary-rate-limit-for-oauth-apps), set the encrypted Worker secret `GITHUB_PUBLIC_CLIENT` separately for preview and production using `wrangler secret put`. Enter an OAuth app’s `client_id:client_secret` at the prompt. Keep the value out of source control, command arguments and Actions logs. Never supply a personal token. Unconfigured deployments use GitHub’s shared anonymous quota.
 
