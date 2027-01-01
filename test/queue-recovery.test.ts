@@ -265,3 +265,95 @@ it("cancels recovery for owner-removed URLs without leaving permanent pending re
     last_error: "Verification cancelled: owner removal",
   });
 });
+
+it("keeps cleanup separate and spreads fresh and recovered leases across a refresh run", async () => {
+  const now = Date.now();
+  const send = vi.fn(async () => {});
+  const testEnv = {
+    ...bindings,
+    REVALIDATE: { ...bindings.REVALIDATE, send },
+  } as unknown as Env;
+  const old = now - 50 * 60_000;
+  const url = "https://lost-message.example.org/page";
+  await env.DB.batch([
+    env.DB.prepare(
+      "INSERT INTO jobs(url,queued_at,first_queued_at,updated_at,status) VALUES(?,?,?,?,'retrying')",
+    ).bind(url, old, old, old),
+    env.DB.prepare(
+      "INSERT INTO limits(key,count,expires_at) VALUES('scheduled-test',1,?)",
+    ).bind(now - 1),
+    ...Array.from({ length: 42 }, (_, i) =>
+      env.DB.prepare(
+        "INSERT INTO documents(url,host,title,content_hash,source,source_kind,completeness,retrieved_at,expires_at,next_refresh_at) VALUES(?,?,'page','hash','origin','live','complete',?,?,?)",
+      ).bind(
+        `https://due-${i}.example.org/`,
+        `due-${i}.example.org`,
+        old,
+        now + 86400_000,
+        old - 1,
+      ),
+    ),
+  ]);
+  const expired = () =>
+    env.DB.prepare(
+      "SELECT count FROM limits WHERE key='scheduled-test'",
+    ).first();
+  await worker.scheduled({ cron: "*/15 * * * *" } as ScheduledEvent, testEnv);
+  expect(await expired()).toEqual({ count: 1 });
+  expect(send).toHaveBeenCalledTimes(40);
+  const calls = send.mock.calls as unknown as [
+    { url: string; queuedAt: number },
+    { delaySeconds: number },
+  ][];
+  const current = await env.DB.prepare(
+    "SELECT queued_at,first_queued_at FROM jobs WHERE url=?",
+  )
+    .bind(url)
+    .first<any>();
+  expect(current.first_queued_at).toBe(old);
+  expect(current.queued_at).toBeGreaterThan(old);
+  expect(calls[0][0]).toEqual({ url, queuedAt: current.queued_at });
+  expect(calls.map(([, options]) => options.delaySeconds)).toEqual(
+    Array.from({ length: 40 }, (_, i) => i * 2),
+  );
+  await worker.scheduled(
+    { cron: "7,22,37,52 * * * *" } as ScheduledEvent,
+    testEnv,
+  );
+  expect(await expired()).toBeNull();
+  expect(send).toHaveBeenCalledTimes(40);
+});
+
+it("shows retained dead letters separately from live backlog even after recovery", async () => {
+  const status = await serviceStatus(
+    {
+      ...bindings,
+      REVALIDATE_DLQ: {
+        metrics: async () => ({ backlogCount: 3, backlogBytes: 500 }),
+      },
+    } as Env,
+    {},
+  );
+  expect(status.status).toBe("ok");
+  expect(status.dependencies.queue).toMatchObject({
+    dead_letter_count: 3,
+    backlog_count: 0,
+    recovery_pending: 0,
+  });
+  expect(status.dependencies.queue.warning).toContain("retained for review");
+  const unknown = await serviceStatus(
+    {
+      ...bindings,
+      REVALIDATE_DLQ: {
+        metrics: async () => {
+          throw new Error("metrics unavailable");
+        },
+      },
+    } as Env,
+    {},
+  );
+  expect(unknown.dependencies.queue.dead_letter_count).toBeNull();
+  expect(unknown.dependencies.queue.warning).toContain(
+    "metrics are unavailable",
+  );
+});

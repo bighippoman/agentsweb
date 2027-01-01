@@ -86,7 +86,8 @@ export async function serviceStatus(env: Env, providers: unknown) {
         oldestMessageTimestamp?: Date;
       }
     | undefined;
-  const [d1, kv, queueProbe] = await Promise.all([
+  let deadLetters: number | null = null;
+  const [d1, kv, queueProbe, deadLetterProbe] = await Promise.all([
     probe(() => env.DB.prepare("SELECT 1 AS healthy").first()),
     probe(() => env.CACHE.get("health:read-probe")),
     probe(async () => {
@@ -100,6 +101,14 @@ export async function serviceStatus(env: Env, providers: unknown) {
         throw new Error("Invalid queue metrics");
       queueMetrics = snapshot;
     }),
+    env.REVALIDATE_DLQ
+      ? probe(async () => {
+          const { backlogCount } = await env.REVALIDATE_DLQ!.metrics();
+          if (!Number.isSafeInteger(backlogCount) || backlogCount < 0)
+            throw new Error("Invalid dead-letter queue metrics");
+          deadLetters = backlogCount;
+        })
+      : null,
   ]);
   const metrics = {
     requests: 0,
@@ -188,7 +197,16 @@ export async function serviceStatus(env: Env, providers: unknown) {
       : Number.isFinite(oldestTimestamp) && oldestTimestamp > 0
         ? Math.max(0, Math.floor((Date.now() - oldestTimestamp) / 1000))
         : null;
+  // The DLQ holds historical deliveries even after a job recovers. Report
+  // it separately so it cannot inflate current backlog or hide overdue work.
   const warnings = [
+    ...(deadLetterProbe && !deadLetterProbe.ok
+      ? ["Dead-letter queue metrics are unavailable"]
+      : deadLetters
+        ? [
+            "Failed deliveries are retained for review. Some jobs may already have recovered.",
+          ]
+        : []),
     ...(queueMetrics &&
     queueMetrics.backlogCount > 0 &&
     oldestMessageAge === null
@@ -209,6 +227,7 @@ export async function serviceStatus(env: Env, providers: unknown) {
       (oldestMessageAge === null || oldestMessageAge < 1800) &&
       metrics.oldest_job_age_seconds < 1800,
     backlog_count: queueMetrics?.backlogCount ?? null,
+    dead_letter_count: deadLetterProbe?.ok ? deadLetters : null,
     backlog_bytes: queueMetrics?.backlogBytes ?? null,
     oldest_message_age_seconds: oldestMessageAge,
     recovery_pending: metrics.recovery_jobs,
@@ -223,7 +242,7 @@ export async function serviceStatus(env: Env, providers: unknown) {
   };
   return {
     status: d1.ok && kv.ok && queue.ok ? "ok" : "degraded",
-    version: "2.4.0",
+    version: "2.4.1",
     checked_at: new Date().toISOString(),
     dependencies: { d1, kv, queue },
     metrics,

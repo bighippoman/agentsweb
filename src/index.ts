@@ -15,17 +15,16 @@ import {
   legacyIdentity,
   touchDocument,
   scheduleRefresh,
-  refreshFailed,
 } from "./store.js";
 import { fetchDocument, providerStatus } from "./retrieval.js";
 import { webSearch } from "./search.js";
 import { sitePage, siteScript, siteStyle } from "./site.js";
 import { collectionRoute } from "./collections.js";
 import { metric, metricRoute, serviceStatus } from "./metrics.js";
-import { watchFailure } from "./watch.js";
 import { projectRoute } from "./project-api.js";
-import { processProjectTask, recoverProjectTasks } from "./project-engine.js";
-import type { ResearchQueueMessage } from "./project-types.js";
+import { recoverProjectTasks } from "./project-engine.js";
+import { handleQueue } from "./queue.js";
+import { runMaintenance } from "./maintenance.js";
 
 const headers = {
   "Access-Control-Allow-Origin": "*",
@@ -165,7 +164,7 @@ async function stats(env: Env) {
     rejected: values.rejected ?? 0,
     counters_since: "2026-11-02",
     search: "D1 FTS5",
-    version: "2.4.0",
+    version: "2.4.1",
   };
 }
 
@@ -671,92 +670,15 @@ export default {
     );
     return response;
   },
-  async queue(
-    batch: MessageBatch<ResearchQueueMessage>,
-    env: Env,
-  ): Promise<void> {
-    for (const message of batch.messages) {
-      if ("type" in message.body && message.body.type === "project_task") {
-        if (!/^[a-f0-9-]{36}$/.test(message.body.task_id)) {
-          message.ack();
-          continue;
-        }
-        try {
-          await processProjectTask(env, message.body.task_id);
-          message.ack();
-        } catch {
-          message.retry({ delaySeconds: 30 });
-        }
-        continue;
-      }
-      if (
-        !("url" in message.body) ||
-        typeof message.body?.url !== "string" ||
-        publicUrl(message.body.url)
-      ) {
-        message.ack();
-        continue;
-      }
-      const url = normalizeUrl(message.body.url);
-      const attemptedAt = Date.now();
-      try {
-        const removed = publicUrl(url) || (await removal(env, url));
-        if (removed) {
-          await watchFailure(env, url, removed, attemptedAt);
-          await env.DB.prepare(
-            "UPDATE jobs SET status='failed',updated_at=?,last_error=? WHERE url=?",
-          )
-            .bind(Date.now(), removed, url)
-            .run();
-          message.ack();
-          continue;
-        }
-        const result = await fetchDocument(env, url, {
-          maxAge: 0,
-          recordAccess: false,
-        });
-        if (!result) throw new Error("origin unavailable");
-        await env.DB.prepare(
-          "UPDATE jobs SET status='complete',updated_at=?,last_error=NULL WHERE url=?",
-        )
-          .bind(Date.now(), url)
-          .run();
-        message.ack();
-      } catch {
-        const terminal = message.attempts >= 4;
-        await refreshFailed(env, url, terminal, attemptedAt);
-        if (terminal) message.ack();
-        else message.retry({ delaySeconds: 120 });
-      }
+  queue: handleQueue,
+  async scheduled(event: ScheduledEvent, env: Env): Promise<void> {
+    // Keep retention work off the refresh path, including during cron rollout.
+    if (event.cron === "7,22,37,52 * * * *") {
+      await runMaintenance(env);
+      return;
     }
-  },
-  async scheduled(_event: ScheduledEvent, env: Env): Promise<void> {
+    if (event.cron !== "*/15 * * * *") throw new Error("Unexpected cron trigger");
     await recoverProjectTasks(env);
     await scheduleRefresh(env);
-    await env.DB.batch([
-      env.DB.prepare("DELETE FROM limits WHERE expires_at<?").bind(Date.now()),
-      env.DB.prepare(
-        "DELETE FROM jobs WHERE status IN ('complete','failed') AND COALESCE(updated_at,queued_at)<?",
-      ).bind(Date.now() - 7 * 86400_000),
-      env.DB.prepare("DELETE FROM route_metrics WHERE hour<?").bind(
-        Math.floor(Date.now() / 3600_000) - 24 * 30,
-      ),
-      env.DB.prepare("DELETE FROM collection_changes WHERE changed_at<?").bind(
-        Date.now() - 30 * 86400_000,
-      ),
-      env.DB.prepare(
-        "DELETE FROM chunks WHERE url IN (SELECT url FROM documents WHERE expires_at<?)",
-      ).bind(Date.now()),
-      env.DB.prepare(
-        `DELETE FROM versions WHERE retrieved_at<? AND NOT EXISTS
-        (SELECT 1 FROM documents d WHERE d.url=versions.url AND d.content_hash=versions.content_hash AND d.expires_at>?)`,
-      ).bind(Date.now() - 30 * 86400_000, Date.now()),
-      env.DB.prepare(
-        "DELETE FROM chunks WHERE NOT EXISTS (SELECT 1 FROM versions v WHERE v.url=chunks.url AND v.content_hash=chunks.content_hash)",
-      ),
-      env.DB.prepare("DELETE FROM documents WHERE expires_at<?").bind(
-        Date.now(),
-      ),
-    ]);
   },
 };

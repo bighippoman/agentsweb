@@ -10,6 +10,10 @@ An evidence-based research workspace, readable web content and a searchable publ
 - [Service status](https://agentsweb.org/status)
 - [Daily public API benchmark](https://github.com/bighippoman/agentsweb/actions/workflows/benchmark.yml)
 
+## What changed in 2.4.1
+
+Cache refreshes and database cleanup now run on separate schedules. Cleanup works in small, indexed batches. A temporary database failure delays the affected message without marking its source unreadable or interrupting other deliveries. The [status page](https://agentsweb.org/status) shows how many failed deliveries are being held for review. See [refresh recovery](#refresh-recovery) for operational details.
+
 ## What changed in 2.4
 
 Give a research agent temporary access to a single project. The [grant guide](docs/agent-grants.md) covers read-only access, running one approved plan, exporting results and revocation. Use Intercept MCP 6.4.0 or later for delegated access.
@@ -60,6 +64,15 @@ A response includes its source, retrieval timestamp, completeness, content hash,
 Cache variants are computed from the selected document version and never overwrite the stored full document. Confirmations never reset retrieval time. Atomic D1 counters and minute rate-limit buckets avoid KV read-modify-write races. Refresh jobs use a per-URL deduplication lease and Cloudflare Queues retries.
 
 Refresh scheduling favors recently requested and watched pages while retaining fair ordering for cold documents. A bounded sweep runs every 15 minutes, enqueuing at most 40 due pages with a per-host limit. Due intervals are approximately one hour for hot/watched pages and 24 hours for cold pages; these are scheduling targets, not guaranteed freshness. Origin validators avoid downloading unchanged content. `/fetch?url=...&allow_stale=true` explicitly permits an older cached result while queuing a refresh. It is labeled `stale: true`; the default waits for an acceptable result.
+
+### Refresh recovery
+
+- At minutes 00, 15, 30 and 45 UTC, the scheduler selects up to 40 pages, with at most four per host. Up to 20 overdue or unconfirmed deliveries get first priority. The remaining slots go to the oldest due work. Scheduled sends spread over 78 seconds at full capacity. Direct requests can enqueue immediately.
+- Each URL message carries the enqueue time of its current job. A delayed message for an older job cannot complete its replacement. When a pending or retrying job is over 15 minutes old, the scheduler can claim it again without resetting its original age.
+- `src/queue.ts` retries database errors independently after 61–90, 121–150 and 241–270 seconds. Failed recording of a source error also leaves the job recoverable. Ordinary unreadable sources get a two-minute delay and a recorded failure after the fourth attempt. Queue-level retries default to 120 seconds if the Worker exits without a decision.
+- At minutes 07, 22, 37 and 52 UTC, `src/maintenance.ts` checks up to 512 versions per pass and uses indexed lookups for associated search passages. Large deletions continue in later passes. HTTP 304 responses preserve a current version even if the body is over 30 days old. An expired entry needs a new body before it can be served again.
+
+Cloudflare holds exhausted queue deliveries in a separate dead-letter queue for seven days. Check `dependencies.queue.dead_letter_count` in [status JSON](https://agentsweb.org/status-data) alongside live `backlog_count`, `metrics.pending_jobs` and `metrics.oldest_job_age_seconds`. A null count means the measurement was unavailable. A retained delivery can belong to an already recovered job. Inspect the current job or research task before acting. Let scheduled recovery handle active leases and project permissions. Avoid replaying an entire queue.
 
 ## Research workspace
 
@@ -144,7 +157,14 @@ URL identity v2 preserves functional parameters, scheme, www, path case, and tra
 
 ## Preview and release
 
-The `preview` environment has separate D1, KV, and Queue resources and no production custom-domain routes.
+The `preview` environment has separate D1, KV and Queue resources. Its scheduled triggers are disabled. On a new installation, create the dead-letter queues once with the same jurisdiction as their respective source queues. Migration `0009_incremental_maintenance.sql` adds retention indexes and scan positions. Apply it before deploying 2.4.1.
+
+```sh
+npx wrangler queues create agentsweb-preview-revalidate-dlq --env preview --message-retention-period-secs 604800
+npx wrangler queues create agentsweb-revalidate-dlq --env='' --message-retention-period-secs 604800
+```
+
+For an upgrade from 2.4.0, keep the existing project access settings and verify the queue consumer and cron triggers after deployment.
 
 ```sh
 npm run check
@@ -152,8 +172,6 @@ npx wrangler d1 migrations apply agentsweb-preview-index --env preview --remote
 npx wrangler deploy --env preview
 # After preview API and responsive-browser checks:
 npx wrangler d1 migrations apply agentsweb-index --remote
-npx wrangler deploy --env='' --var PROJECT_GRANT_ISSUANCE:paused
-# Verify the grant-aware API and sole queue consumer before enabling issuance.
 npx wrangler deploy --env=''
 ```
 
@@ -163,7 +181,9 @@ The `[browser]` binding enables Cloudflare Browser Run in production and preview
 
 `ADMIN_SECRET` authorizes administrative routes. Optional secrets are `BRAVE_API_KEY` or `SEARXNG_URL` for search, and legacy `CF_API_TOKEN`/`CF_ACCOUNT_ID` for Browser Run REST fallback when the native binding is absent. Never commit their values. Migration `0004_research_collections.sql` is additive and initializes validation/scheduling fields for existing documents. Migration `0005_queue_recovery.sql` preserves and classifies expired legacy refresh records separately from active queue work. Additive migration `0006_research_projects.sql` adds private projects, runs, leased tasks, immutable evidence, proposals, readonly shares and budget accounting. Migration `0007_origin_representation.sql` binds origin validators to the checked final URL and retains the response media type; older documents remain readable and receive a full origin fetch before their validators are reused.
 
-Apply migration 0008 before deploying 2.4. Follow the [grant rollout and rollback procedure](docs/agent-grants.md#verify-and-release) before reverting to any version older than 2.4.
+When upgrading from before 2.4, follow the [grant rollout and rollback procedure](docs/agent-grants.md#verify-and-release) for migration 0008 and paused grant issuance before serving new grants. Follow that procedure before reverting to a version older than 2.4.
+
+For 2.4.1, verify both production triggers and exactly one consumer on `agentsweb-revalidate`. Compare queue exceptions, failed deliveries and D1 rows read across multiple refresh and cleanup runs. Check that the oldest active job drops below 30 minutes. If rolling back to 2.4.0, first restore the original single `*/15 * * * *` trigger and allow it to propagate. Otherwise the previous Worker will run its entire refresh and cleanup routine on both schedules.
 
 Before deploying, retain the previous Worker version ID. Roll back code with `wrangler rollback <version-id>`; the additive D1 migration and legacy KV entries are retained. A rollback to v1 does not remove its original cache. Review pending Queue jobs when rolling back because the old Worker has no Queue handler.
 

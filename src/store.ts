@@ -8,7 +8,7 @@ import {
 } from "./content.js";
 import { normalizeUrl } from "./url-identity.js";
 import type { Env, Document, Passage } from "./types.js";
-import { observeDocument, watchFailure } from "./watch.js";
+import { observeDocument, watchFailureStatement } from "./watch.js";
 import { observeResearchDocument } from "./project-evidence.js";
 
 type DocumentRow = Omit<Document, "markdown"> & { body_key?: string };
@@ -190,7 +190,11 @@ export async function ingest(
   return doc;
 }
 
-export async function queueRefresh(env: Env, raw: string): Promise<boolean> {
+export async function queueRefresh(
+  env: Env,
+  raw: string,
+  delaySeconds = 0,
+): Promise<boolean> {
   const url = normalizeUrl(raw);
   const removed = await removal(env, url);
   if (removed) {
@@ -227,7 +231,7 @@ export async function queueRefresh(env: Env, raw: string): Promise<boolean> {
     )
       .bind(now, now + (await refreshCadence(env, url)), url)
       .run();
-    await env.REVALIDATE.send({ url });
+    await env.REVALIDATE.send({ url, queuedAt: now }, { delaySeconds });
     return true;
   } catch (error) {
     await env.DB.prepare(
@@ -472,21 +476,25 @@ export async function revalidateDocument(
     bodyStored = Date.now();
   }
   const next = checkedAt + (await refreshCadence(env, cached.url));
+  // A 304 can arrive after expiry, partway through bounded chunk removal.
+  // Require a full retrieval to restore any expired search index.
+  const now = Date.now();
   const result = await env.DB.prepare(
     `UPDATE documents SET checked_at=?,validated_not_modified=1,origin_etag=?,origin_last_modified=?,expires_at=?,next_refresh_at=?,refresh_failures=0,body_key=?,body_stored_at=?
-    WHERE url=? AND content_hash=? AND COALESCE(checked_at,retrieved_at)<=? RETURNING url`,
+    WHERE url=? AND content_hash=? AND COALESCE(checked_at,retrieved_at)<=? AND expires_at>? RETURNING url`,
   )
     .bind(
       checkedAt,
       validators.etag ?? cached.origin_etag ?? null,
       validators.lastModified ?? cached.origin_last_modified ?? null,
-      Date.now() + 7 * 86400_000,
+      now + 7 * 86400_000,
       next,
       bodyKey,
       bodyStored,
       cached.url,
       cached.content_hash,
       checkedAt,
+      now,
     )
     .first();
   if (!result) return readDocument(env, cached.url);
@@ -513,20 +521,37 @@ export async function refreshFailed(
   url: string,
   terminal: boolean,
   attemptedAt = Date.now(),
+  queuedAt?: number,
 ): Promise<void> {
   const now = Date.now();
-  await env.DB.prepare(
-    "UPDATE jobs SET status=?,attempts=attempts+1,updated_at=?,last_error='No readable public content was retrieved' WHERE url=?",
-  )
-    .bind(terminal ? "failed" : "retrying", now, normalizeUrl(url))
-    .run();
-  await env.DB.prepare(
-    "UPDATE documents SET refresh_failures=refresh_failures+1,next_refresh_at=?+MIN(86400000,3600000*(refresh_failures+1)) WHERE url=? AND COALESCE(checked_at,retrieved_at)<=?",
-  )
-    .bind(now, normalizeUrl(url), attemptedAt)
-    .run();
-  await watchFailure(env, normalizeUrl(url), undefined, attemptedAt);
-  await count(env, "revalidation_failures");
+  const key = normalizeUrl(url);
+  // Commit failure bookkeeping together. A failed statement must leave the
+  // lease recoverable, including on the last delivery. Older messages had no ID.
+  const active = "url=? AND queued_at=? AND status IN ('pending','retrying')";
+  const guard =
+    queuedAt === undefined
+      ? ""
+      : ` AND EXISTS(SELECT 1 FROM jobs WHERE ${active})`;
+  const lease = queuedAt === undefined ? [] : [key, queuedAt];
+  await env.DB.batch([
+    env.DB.prepare(
+      `UPDATE documents SET refresh_failures=refresh_failures+1,next_refresh_at=?+MIN(86400000,3600000*(refresh_failures+1))
+       WHERE url=? AND COALESCE(checked_at,retrieved_at)<=?${guard}`,
+    ).bind(now, key, attemptedAt, ...lease),
+    watchFailureStatement(env, key, undefined, attemptedAt, queuedAt),
+    env.DB.prepare(
+      `INSERT INTO counters(name,value) SELECT 'revalidation_failures',1 WHERE 1${guard}
+       ON CONFLICT(name) DO UPDATE SET value=value+1`,
+    ).bind(...lease),
+    env.DB.prepare(
+      `UPDATE jobs SET status=?,attempts=attempts+1,updated_at=?,last_error='No readable public content was retrieved'
+       WHERE ${queuedAt === undefined ? "url=?" : active}`,
+    ).bind(
+      terminal ? "failed" : "retrying",
+      now,
+      ...(queuedAt === undefined ? [key] : lease),
+    ),
+  ]);
 }
 
 export async function scheduleRefresh(env: Env): Promise<number> {
@@ -564,11 +589,14 @@ export async function scheduleRefresh(env: Env): Promise<number> {
       .bind(now - 15 * 60_000)
       .all<{ url: string; due: number }>(),
   ]);
+  // An overdue message can have disappeared from the live queue. Reserve
+  // up to half a run for those leases, then share the rest by due time.
   const candidates = [
-    ...docs.results,
-    ...missing.results,
-    ...leases.results,
-  ].sort((a, b) => a.due - b.due);
+    ...leases.results.slice(0, 20),
+    ...[...docs.results, ...missing.results, ...leases.results.slice(20)].sort(
+      (a, b) => a.due - b.due,
+    ),
+  ];
   const seen = new Set<string>(),
     hosts = new Map<string, number>();
   let queued = 0;
@@ -577,7 +605,8 @@ export async function scheduleRefresh(env: Env): Promise<number> {
     const host = new URL(candidate.url).hostname;
     if (seen.has(candidate.url) || (hosts.get(host) ?? 0) >= 4) continue;
     seen.add(candidate.url);
-    if (await queueRefresh(env, candidate.url)) {
+    // Spread scheduled deliveries over 78s. Interactive sends stay immediate.
+    if (await queueRefresh(env, candidate.url, queued * 2)) {
       queued++;
       hosts.set(host, (hosts.get(host) ?? 0) + 1);
     }

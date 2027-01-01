@@ -32,7 +32,8 @@ id = "fa20a13348bf4f0ab7289dbad534ec11"
 
 # Every 15 minutes, refresh up to 40 due entries (at most four per host).
 [triggers]
-crons = ["*/15 * * * *"]
+# Run bounded retention work seven minutes after each refresh trigger.
+crons = ["*/15 * * * *", "7,22,37,52 * * * *"]
 
 [[d1_databases]]
 binding = "DB"
@@ -44,8 +45,14 @@ migrations_dir = "migrations"
 binding = "REVALIDATE"
 queue = "agentsweb-revalidate"
 
+[[queues.producers]]
+binding = "REVALIDATE_DLQ"
+queue = "agentsweb-revalidate-dlq"
+
 [[queues.consumers]]
 queue = "agentsweb-revalidate"
+dead_letter_queue = "agentsweb-revalidate-dlq"
+retry_delay = 120
 max_batch_size = 2
 max_batch_timeout = 5
 max_retries = 3
@@ -90,8 +97,14 @@ migrations_dir = "migrations"
 binding = "REVALIDATE"
 queue = "agentsweb-preview-revalidate"
 
+[[env.preview.queues.producers]]
+binding = "REVALIDATE_DLQ"
+queue = "agentsweb-preview-revalidate-dlq"
+
 [[env.preview.queues.consumers]]
 queue = "agentsweb-preview-revalidate"
+dead_letter_queue = "agentsweb-preview-revalidate-dlq"
+retry_delay = 120
 max_batch_size = 2
 max_batch_timeout = 5
 max_retries = 3

@@ -161,4 +161,5 @@ export interface Evidence {
   section?: string;
 }
 export type ResearchQueueMessage =
-  { url: string } | { type: "project_task"; task_id: string };
+  | { url: string; queuedAt?: number }
+  | { type: "project_task"; task_id: string };
