@@ -1,3 +1,4 @@
+import { githubDelay, isRepository } from "./github.js";
 import { safeFetch, publicUrl } from "./transport.js";
 import { robotsAllows, robotsPathAllowed } from "./robots.js";
 import { publicSitePage, siteRobots } from "./site.js";
@@ -231,6 +232,12 @@ export async function retrieve(
             },
             {
               beforeRequest: allowed,
+              fetcherForUrl: (target) =>
+                isRepository(new URL(target))
+                  ? env.GITHUB_REPOSITORIES?.getByName("public-repositories", {
+                      locationHint: "wnam",
+                    })
+                  : undefined,
               localResponse: (target) => {
                 const location = new URL(target);
                 if (!local(location)) return;
@@ -279,6 +286,23 @@ export async function retrieve(
               http_status: response.status,
               content_type: ct,
             });
+          const delay =
+            new URL(response.url).origin === "https://api.github.com"
+              ? githubDelay(response.status, response.headers)
+              : null;
+          if (delay !== null) {
+            const paused = response.headers.get("x-agentsweb-cooldown") === "1";
+            throw new RetrievalError({
+              code: "rate_limited",
+              stage: paused ? "provider" : "origin",
+              message: "GitHub has temporarily limited public API requests",
+              retryable: true,
+              ...(paused
+                ? {}
+                : { http_status: response.status, content_type: ct }),
+              retry_after_seconds: delay,
+            });
+          }
           if ([401, 403, 451].includes(response.status))
             throw new RetrievalError({
               code: "access_denied",

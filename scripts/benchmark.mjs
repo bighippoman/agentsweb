@@ -14,7 +14,17 @@ async function request(path, params = {}, inspectStatus = false) {
   const url = new URL(path, base);
   Object.entries(params).forEach(([key, value]) => url.searchParams.set(key, String(value)));
   const response = await fetch(url, { signal: AbortSignal.timeout(40000), headers: { Accept: 'application/json' } });
-  if (!response.ok && !inspectStatus) throw Object.assign(new Error(`HTTP ${response.status}`), { http_status: response.status });
+  if (!response.ok && !inspectStatus) {
+    // Keep the structured reason in CI without logging response bodies or URLs.
+    const failure = (await response.json().catch(() => null))?.failure;
+    const details = [`HTTP ${response.status}`];
+    if (/^[a-z_]{1,40}$/.test(failure?.code || '') && /^(policy|origin|conversion|provider)$/.test(failure?.stage || '')) {
+      details.push(`${failure.stage}/${failure.code}`);
+      if (Number.isInteger(failure.http_status)) details.push(`upstream HTTP ${failure.http_status}`);
+      if (Number.isInteger(failure.retry_after_seconds)) details.push(`retry after ${failure.retry_after_seconds}s`);
+    }
+    throw Object.assign(new Error(details.join(', ')), { http_status: response.status });
+  }
   const data = await response.json();
   return inspectStatus ? { http_status: response.status, data } : data;
 }
@@ -23,7 +33,7 @@ async function check(name, run) {
   try {
     const assertions = await run();
     checks.push({ name, status: Object.values(assertions).every(Boolean) ? 'pass' : 'fail', latency_ms: Date.now() - start, assertions });
-  } catch (error) { checks.push({ name, status: 'unavailable', latency_ms: Date.now() - start, ...(error.http_status ? { http_status: error.http_status } : {}), reason: 'Public API request failed or exceeded its deadline' }); }
+  } catch (error) { checks.push({ name, status: 'unavailable', latency_ms: Date.now() - start, ...(error.http_status ? { http_status: error.http_status } : {}), reason: error.http_status ? error.message : 'Public API request failed or exceeded its deadline' }); }
 }
 await check('Real dependency health', async () => {
   const { http_status, data } = await request('/health', {}, true);
@@ -61,7 +71,7 @@ await check('Public repository JSON preserves its fields', async () => {
   const data = await request('/fetch', { url: 'https://api.github.com/repos/bighippoman/agentsweb', refresh: 'true', expected_text: 'bighippoman/agentsweb' });
   let repository;
   try { repository = JSON.parse(data.markdown); } catch { return { parseable: false }; }
-  return { correctRepository: repository.full_name === 'bighippoman/agentsweb', complete: data.completeness === 'complete', live: data.source_kind === 'live' };
+  return { correctRepository: repository.full_name === 'bighippoman/agentsweb', complete: data.completeness === 'complete', live: data.source_kind === 'live', freshOrigin: data.source === 'origin' && data.cached === false, verified: !!data.content_hash && !!data.verified_at && !!data.checked_at };
 });
 await check('Operational metrics', async () => {
   const data = await request('/status-data');
@@ -71,7 +81,7 @@ const passed = checks.filter(c => c.status === 'pass').length;
 const report = { checked_at: new Date().toISOString(), base_url: base.origin, sample: 'Public documentation, repository JSON and operational probes; small sample, not a universal quality claim', passed, total: checks.length, checks };
 await mkdir(dirname(output), { recursive: true });
 await writeFile(output, JSON.stringify(report, null, 2) + '\n');
-const summary = `## Public API benchmark\n\n${passed}/${checks.length} checks passed against ${base.origin}. This dated sample measures expected content, natural questions, exact citations and dependency health.\n\n| Check | Result | Latency |\n|---|---|---|\n${checks.map(c => `| ${c.name} | ${c.status} | ${c.latency_ms} ms |`).join('\n')}\n`;
+const summary = `## Public API benchmark\n\n${passed}/${checks.length} checks passed against ${base.origin}. This dated sample measures expected content, natural questions, exact citations and dependency health.\n\n| Check | Result | Latency |\n|---|---|---|\n${checks.map(c => `| ${c.name} | ${c.reason ? `${c.status} (${c.reason})` : c.status} | ${c.latency_ms} ms |`).join('\n')}\n`;
 console.log(summary);
 if (process.env.GITHUB_STEP_SUMMARY) await appendFile(process.env.GITHUB_STEP_SUMMARY, summary);
 process.exitCode = passed === checks.length ? 0 : 1;

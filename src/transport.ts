@@ -17,12 +17,30 @@ export function publicUrl(raw: string): string | null {
   return null;
 }
 
+export function boundedBody(
+  stream: ReadableStream<Uint8Array>,
+  signal: AbortSignal,
+) {
+  let bytes = 0;
+  return stream.pipeThrough(
+    new TransformStream<Uint8Array, Uint8Array>({
+      transform(chunk, controller) {
+        bytes += chunk.byteLength;
+        if (bytes > 5_000_000) throw new Error("response exceeds 5 MB limit");
+        controller.enqueue(chunk);
+      },
+    }),
+    { signal },
+  );
+}
+
 /** Inspect every redirect and retain the signal until the body is consumed. */
 export async function safeFetch(
   raw: string,
   init: RequestInit = {},
   policy?: {
     beforeRequest?: (url: string) => Promise<void>;
+    fetcherForUrl?: (url: string) => Pick<Fetcher, "fetch"> | undefined;
     localResponse?: (url: string) => Response | undefined;
     headersForUrl?: (url: string) => Record<string, string>;
   },
@@ -43,9 +61,10 @@ export async function safeFetch(
         headers.set(key, value);
     }
     // Locally served responses use the same redirect, size and URL handling.
+    const fetcher = policy?.fetcherForUrl?.(url);
     const resp =
       policy?.localResponse?.(url) ??
-      (await fetch(url, {
+      (await (fetcher ? fetcher.fetch.bind(fetcher) : fetch)(url, {
         ...init,
         headers,
         redirect: "manual",
@@ -73,17 +92,7 @@ export async function safeFetch(
       url = next;
       continue;
     }
-    let bytes = 0;
-    const body = resp.body?.pipeThrough(
-      new TransformStream<Uint8Array, Uint8Array>({
-        transform(chunk, controller) {
-          bytes += chunk.byteLength;
-          if (bytes > 5_000_000) throw new Error("response exceeds 5 MB limit");
-          controller.enqueue(chunk);
-        },
-      }),
-      { signal },
-    );
+    const body = resp.body ? boundedBody(resp.body, signal) : null;
     const result = new Response(body, {
       status: resp.status,
       statusText: resp.statusText,
