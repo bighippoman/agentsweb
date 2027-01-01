@@ -18,7 +18,7 @@ import {
 } from "./store.js";
 import { fetchDocument, providerStatus } from "./retrieval.js";
 import { webSearch } from "./search.js";
-import { sitePage, siteScript, siteStyle } from "./site.js";
+import { publicSitePage, siteRobots, siteScript, siteStyle } from "./site.js";
 import { collectionRoute } from "./collections.js";
 import { metric, metricRoute, serviceStatus } from "./metrics.js";
 import { projectRoute } from "./project-api.js";
@@ -164,7 +164,7 @@ async function stats(env: Env) {
     rejected: values.rejected ?? 0,
     counters_since: "2026-11-02",
     search: "D1 FTS5",
-    version: "2.4.1",
+    version: "2.4.2",
   };
 }
 
@@ -199,8 +199,8 @@ async function handle(
         "Cache-Control": "public, max-age=3600",
       },
     });
-  if (method === "GET" && !p.has("url")) {
-    const page = sitePage(path);
+  if (method === "GET") {
+    const page = publicSitePage(u);
     if (page) return page;
   }
   if (path === "/og.svg")
@@ -216,7 +216,7 @@ async function handle(
     );
   if (path === "/robots.txt")
     return new Response(
-      "User-agent: *\nAllow: /\nSitemap: https://agentsweb.org/sitemap.xml\n",
+      siteRobots,
       { headers: { ...headers, "Content-Type": "text/plain" } },
     );
   if (path === "/sitemap.xml")

@@ -10,6 +10,21 @@ An evidence-based research workspace, readable web content and a searchable publ
 - [Service status](https://agentsweb.org/status)
 - [Daily public API benchmark](https://github.com/bighippoman/agentsweb/actions/workflows/benchmark.yml)
 
+## What changed in 2.4.2
+
+Agentsweb can retrieve its own [API documentation](https://agentsweb.org/docs) directly on both production domains. The Worker converts the same public page that a browser receives into Markdown. It checks the published robots rules and removal records at each redirect, and uses the usual cache, content hashes and passage offsets. The home and integrations pages now include all their sections.
+
+Try a fresh read of the documentation.
+
+```sh
+curl -fsSG 'https://agentsweb.org/fetch' \
+  --data-urlencode 'url=https://agentsweb.org/docs' \
+  --data-urlencode 'refresh=true' \
+  --data-urlencode 'expected_text=Read cached content'
+```
+
+Look for `source: "origin"`, `cached: false`, `completeness: "complete"` and the requested heading in `markdown`. [Run the example in a browser](https://agentsweb.org/fetch?url=https%3A%2F%2Fagentsweb.org%2Fdocs&refresh=true&expected_text=Read%20cached%20content). The local reader only handles public site pages. API routes and nested requests with a `url` parameter cannot invoke the Worker recursively. A missing required phrase on a local page returns a failure without sending the request to a rendering service or archive.
+
 ## What changed in 2.4.1
 
 Cache refreshes and database cleanup now run on separate schedules. Cleanup works in small, indexed batches. A temporary database failure delays the affected message without marking its source unreadable or interrupting other deliveries. The [status page](https://agentsweb.org/status) shows how many failed deliveries are being held for review. See [refresh recovery](#refresh-recovery) for operational details.
@@ -145,7 +160,7 @@ npm run benchmark
 AGENTSWEB_BASE_URL=https://your-preview.workers.dev npm run benchmark
 ```
 
-The separate daily benchmark parses fresh repository JSON, retrieves three public documentation pages, asks natural questions, verifies exact passage offsets against the stored Markdown, checks response bounds and probes dependency health/metrics. Failed requests and empty expected results fail the run. JSON artifacts remain available for 30 days. This is a small dated sample, not a general quality or uptime claim.
+The separate daily benchmark forces a fresh read of the deployment’s own documentation, parses fresh repository JSON, retrieves three public documentation pages, asks natural questions, verifies exact passage offsets against the stored Markdown, checks response bounds and probes dependency health/metrics. Failed requests and empty expected results fail the run. JSON artifacts remain available for 30 days. This is a small dated sample, not a general quality or uptime claim.
 
 ## API compatibility
 
@@ -164,12 +179,15 @@ npx wrangler queues create agentsweb-preview-revalidate-dlq --env preview --mess
 npx wrangler queues create agentsweb-revalidate-dlq --env='' --message-retention-period-secs 604800
 ```
 
-For an upgrade from 2.4.0, keep the existing project access settings and verify the queue consumer and cron triggers after deployment.
+For an upgrade from 2.4.0 or 2.4.1, keep the existing project access settings and verify the queue consumer and cron triggers after deployment. Version 2.4.2 requires no new migration.
+
+Set `PUBLIC_SITE_ORIGINS` to the exact comma-separated HTTPS origins served by the deployed Worker. Production lists both custom domains in `wrangler.toml`. For preview, set `PREVIEW_ORIGIN` to the preview Worker's own HTTPS origin without a path or trailing slash. Keep production hosts out of this setting in preview so a preview build cannot stand in for the production site.
 
 ```sh
 npm run check
 npx wrangler d1 migrations apply agentsweb-preview-index --env preview --remote
-npx wrangler deploy --env preview
+npx wrangler deploy --env preview --var "PUBLIC_SITE_ORIGINS:${PREVIEW_ORIGIN:?set the preview origin}"
+AGENTSWEB_BASE_URL="$PREVIEW_ORIGIN" npm run benchmark
 # After preview API and responsive-browser checks:
 npx wrangler d1 migrations apply agentsweb-index --remote
 npx wrangler deploy --env=''
