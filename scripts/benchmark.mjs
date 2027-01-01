@@ -1,3 +1,4 @@
+import { readRepository } from './repository-probe.mjs';
 import { mkdir, writeFile, appendFile } from 'node:fs/promises';
 import { dirname, resolve } from 'node:path';
 
@@ -5,6 +6,7 @@ const base = new URL(process.env.AGENTSWEB_BASE_URL || 'https://agentsweb.org');
 if (!['http:', 'https:'].includes(base.protocol) || base.username || base.password || base.search || base.hash) throw new Error('Use a plain HTTP(S) benchmark base URL');
 const output = resolve(process.argv[2] || 'benchmark-results.json');
 const checks = [];
+const quotaWaits = [];
 const fixtures = [
   { name: 'React state reference', url: 'https://react.dev/reference/react/useState', query: 'What does React useState do?', term: 'useState' },
   { name: 'Python control flow', url: 'https://docs.python.org/3/tutorial/controlflow.html', query: 'How do Python for loops work?', term: 'for' },
@@ -23,7 +25,9 @@ async function request(path, params = {}, inspectStatus = false) {
       if (Number.isInteger(failure.http_status)) details.push(`upstream HTTP ${failure.http_status}`);
       if (Number.isInteger(failure.retry_after_seconds)) details.push(`retry after ${failure.retry_after_seconds}s`);
     }
-    throw Object.assign(new Error(details.join(', ')), { http_status: response.status });
+    throw Object.assign(new Error(details.join(', ')), {
+      http_status: response.status, code: failure?.code, retry_after_seconds: failure?.retry_after_seconds,
+    });
   }
   const data = await response.json();
   return inspectStatus ? { http_status: response.status, data } : data;
@@ -68,7 +72,16 @@ for (const fixture of fixtures) {
   });
 }
 await check('Public repository JSON preserves its fields', async () => {
-  const data = await request('/fetch', { url: 'https://api.github.com/repos/bighippoman/agentsweb', refresh: 'true', expected_text: 'bighippoman/agentsweb' });
+  const data = await readRepository(
+    () => request('/fetch', { url: 'https://api.github.com/repos/bighippoman/agentsweb', refresh: 'true', expected_text: 'bighippoman/agentsweb' }),
+    {
+      waitForReset: process.env.AGENTSWEB_WAIT_FOR_GITHUB === 'true',
+      onWait(seconds) {
+        quotaWaits.push({ first_status: 502, code: 'rate_limited', retry_after_seconds: seconds });
+        console.log(`GitHub rate limited the first repository read. Waiting ${seconds + 1}s before one fresh attempt.`);
+      },
+    },
+  );
   let repository;
   try { repository = JSON.parse(data.markdown); } catch { return { parseable: false }; }
   return { correctRepository: repository.full_name === 'bighippoman/agentsweb', complete: data.completeness === 'complete', live: data.source_kind === 'live', freshOrigin: data.source === 'origin' && data.cached === false, verified: !!data.content_hash && !!data.verified_at && !!data.checked_at };
@@ -78,10 +91,13 @@ await check('Operational metrics', async () => {
   return { timestamp: !!data.checked_at, requests: Number.isFinite(data.metrics?.requests), errors: Number.isFinite(data.metrics?.errors), latency: Number.isFinite(data.metrics?.avg_latency_ms), queue: Number.isFinite(data.metrics?.pending_jobs) };
 });
 const passed = checks.filter(c => c.status === 'pass').length;
-const report = { checked_at: new Date().toISOString(), base_url: base.origin, sample: 'Public documentation, repository JSON and operational probes; small sample, not a universal quality claim', passed, total: checks.length, checks };
+const report = { checked_at: new Date().toISOString(), base_url: base.origin, sample: 'Public documentation, repository JSON and operational probes; small sample, not a universal quality claim', passed, total: checks.length, quota_waits: quotaWaits, checks };
 await mkdir(dirname(output), { recursive: true });
 await writeFile(output, JSON.stringify(report, null, 2) + '\n');
-const summary = `## Public API benchmark\n\n${passed}/${checks.length} checks passed against ${base.origin}. This dated sample measures expected content, natural questions, exact citations and dependency health.\n\n| Check | Result | Latency |\n|---|---|---|\n${checks.map(c => `| ${c.name} | ${c.reason ? `${c.status} (${c.reason})` : c.status} | ${c.latency_ms} ms |`).join('\n')}\n`;
+const quotaNote = quotaWaits.length
+  ? `\n\nThe first repository request returned HTTP 502 (rate limited). One fresh attempt followed the ${quotaWaits[0].retry_after_seconds}s cooldown. The reported time includes the wait.`
+  : '';
+const summary = `## Public API benchmark\n\n${passed}/${checks.length} checks passed against ${base.origin}. This dated sample measures expected content, natural questions, exact citations and dependency health.${quotaNote}\n\n| Check | Result | Latency |\n|---|---|---|\n${checks.map(c => `| ${c.name} | ${c.reason ? `${c.status} (${c.reason})` : c.status} | ${c.latency_ms} ms |`).join('\n')}\n`;
 console.log(summary);
 if (process.env.GITHUB_STEP_SUMMARY) await appendFile(process.env.GITHUB_STEP_SUMMARY, summary);
 process.exitCode = passed === checks.length ? 0 : 1;
