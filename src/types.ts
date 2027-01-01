@@ -1,5 +1,6 @@
 export interface Env {
   CACHE: KVNamespace;
+  PUBLIC_SITE_ORIGINS?: string;
   DB: D1Database;
   REVALIDATE: Queue<import("./project-types.js").ResearchQueueMessage>;
   REVALIDATE_DLQ?: Pick<Queue, "metrics">;

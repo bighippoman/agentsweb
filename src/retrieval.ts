@@ -1,5 +1,6 @@
 import { safeFetch, publicUrl } from "./transport.js";
-import { robotsAllows } from "./robots.js";
+import { robotsAllows, robotsPathAllowed } from "./robots.js";
+import { publicSitePage, siteRobots } from "./site.js";
 import { convertHtmlToMarkdown } from "./html-to-md.js";
 import { contentProblem, hash } from "./content.js";
 import { contentReadinessProblem } from "./content-readiness.js";
@@ -95,6 +96,14 @@ export async function retrieve(
   } = {},
 ): Promise<LiveResult | null> {
   const url = normalizeUrl(raw);
+  // A same-zone fetch can miss the Worker that actually serves these pages.
+  // Trust only configured origins, never a caller-supplied Host header.
+  const siteOrigins = new Set(
+    env.PUBLIC_SITE_ORIGINS?.split(",").map((s) => s.trim()),
+  );
+  const local = (target: URL) =>
+    target.protocol === "https:" && siteOrigins.has(target.origin);
+  let servedLocally = false;
   let lastFailure: RetrievalFailure | undefined;
   let renderableUrl: string | undefined;
   const failed = (failure: RetrievalFailure) => {
@@ -144,7 +153,11 @@ export async function retrieve(
   try {
     const allowed = async (target: string) => {
       await policyCheck(target);
-      if (!(await robotsAllows(target, env.CACHE, signal)))
+      const location = new URL(target);
+      const permitsRetrieval = local(location)
+        ? robotsPathAllowed(siteRobots, location.pathname + location.search)
+        : await robotsAllows(target, env.CACHE, signal);
+      if (!permitsRetrieval)
         throw new RetrievalError({
           code: "robots_denied",
           stage: "policy",
@@ -218,6 +231,21 @@ export async function retrieve(
             },
             {
               beforeRequest: allowed,
+              localResponse: (target) => {
+                const location = new URL(target);
+                if (!local(location)) return;
+                servedLocally = true;
+                const page = publicSitePage(location);
+                if (!page)
+                  throw new RetrievalError({
+                    code: "blocked_url",
+                    stage: "policy",
+                    message:
+                      "Only public site pages can be read from this service",
+                    retryable: false,
+                  });
+                return page;
+              },
               headersForUrl: (target) =>
                 conditional && target === previous.final_url ? validators : {},
             },
@@ -297,7 +325,9 @@ export async function retrieve(
         failed(error.failure);
         if (error.terminal) return unavailable();
       }
-      if (signal.aborted) return unavailable();
+      // A missing phrase on a local page must never fall through to a
+      // third-party renderer, mirror or archive.
+      if (servedLocally || signal.aborted) return unavailable();
     }
     // Hosted retrieval runs only when the origin did not yield readable text.
     const hosted = [

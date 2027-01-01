@@ -12,6 +12,8 @@ binding = "AI"
 binding = "BROWSER"
 
 [vars]
+# Exact HTTPS origins serving this build. Preview must use its own hostname.
+PUBLIC_SITE_ORIGINS = "https://agentsweb.org,https://api.agentsweb.org"
 PROJECT_GRANT_ISSUANCE = "enabled"
 PROJECT_DAILY_AI_TOKENS = "250000"
 PROJECT_MAX_RUN_AI_TOKENS = "32000"

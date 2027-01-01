@@ -23,6 +23,7 @@ export async function safeFetch(
   init: RequestInit = {},
   policy?: {
     beforeRequest?: (url: string) => Promise<void>;
+    localResponse?: (url: string) => Response | undefined;
     headersForUrl?: (url: string) => Record<string, string>;
   },
 ): Promise<Response> {
@@ -41,12 +42,15 @@ export async function safeFetch(
       for (const [key, value] of Object.entries(policy.headersForUrl(url)))
         headers.set(key, value);
     }
-    const resp = await fetch(url, {
-      ...init,
-      headers,
-      redirect: "manual",
-      signal,
-    });
+    // Locally served responses use the same redirect, size and URL handling.
+    const resp =
+      policy?.localResponse?.(url) ??
+      (await fetch(url, {
+        ...init,
+        headers,
+        redirect: "manual",
+        signal,
+      }));
     if (
       resp.status >= 300 &&
       resp.status < 400 &&

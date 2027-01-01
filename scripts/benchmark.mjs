@@ -29,6 +29,17 @@ await check('Real dependency health', async () => {
   const { http_status, data } = await request('/health', {}, true);
   return { httpOk: http_status === 200, healthy: data.status === 'ok', d1: data.dependencies?.d1?.ok === true, kv: data.dependencies?.kv?.ok === true, queue: data.dependencies?.queue?.ok === true };
 });
+await check('Fresh retrieval of this deployment’s public docs', async () => {
+  const url = new URL('/docs', base).href;
+  const phrase = 'Read cached content';
+  const data = await request('/fetch', { url, refresh: 'true', expected_text: phrase });
+  return {
+    currentPage: data.url === url && data.final_url === url,
+    freshOrigin: data.source === 'origin' && data.source_kind === 'live' && data.cached === false,
+    readable: data.completeness === 'complete' && data.markdown?.includes(phrase) === true,
+    evidence: !!data.content_hash && !!data.verified_at && !!data.checked_at,
+  };
+});
 for (const fixture of fixtures) {
   await check(`${fixture.name}: retrieval`, async () => {
     const data = await request('/fetch', { url: fixture.url });

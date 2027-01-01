@@ -11,7 +11,10 @@ export function convertHtmlToMarkdown(
       'script,style,nav,footer,aside,form,iframe,noscript,[aria-hidden="true"],[role="navigation"],[role="banner"],.cookie-banner,.cookie-consent',
     )
     .forEach((n: { remove(): void }) => n.remove());
+  // The site renderer uses articles for individual cards within a single page.
+  // Keep article-first extraction for ordinary publisher pages.
   const root =
+    document.querySelector("main[data-agentsweb-content]") ||
     document.querySelector("article") ||
     document.querySelector("main") ||
     document.querySelector('[role="main"]') ||
