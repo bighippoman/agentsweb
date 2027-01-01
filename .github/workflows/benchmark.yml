@@ -1,6 +1,11 @@
 name: Public API benchmark
 on:
   workflow_dispatch:
+    inputs:
+      preview:
+        description: Run all checks against the isolated preview Worker
+        type: boolean
+        default: false
   schedule:
     - cron: '47 10 * * *'
 permissions:
@@ -15,6 +20,8 @@ jobs:
         with:
           node-version: '24'
       - run: node scripts/benchmark.mjs
+        env:
+          AGENTSWEB_BASE_URL: ${{ inputs.preview && 'https://agentsweb-preview.joenordqvist.workers.dev' || 'https://agentsweb.org' }}
       - uses: actions/upload-artifact@v4
         if: always()
         with:

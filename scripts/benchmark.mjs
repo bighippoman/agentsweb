@@ -21,6 +21,7 @@ async function request(path, params = {}, inspectStatus = false) {
     if (/^[a-z_]{1,40}$/.test(failure?.code || '') && /^(policy|origin|conversion|provider)$/.test(failure?.stage || '')) {
       details.push(`${failure.stage}/${failure.code}`);
       if (Number.isInteger(failure.http_status)) details.push(`upstream HTTP ${failure.http_status}`);
+      if (Number.isInteger(failure.retry_after_seconds)) details.push(`retry after ${failure.retry_after_seconds}s`);
     }
     throw Object.assign(new Error(details.join(', ')), { http_status: response.status });
   }
