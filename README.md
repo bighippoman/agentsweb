@@ -12,7 +12,7 @@ An evidence-based research workspace, readable web content and a searchable publ
 
 ## What changed in 2.4.3
 
-Agentsweb now coordinates public GitHub repository metadata requests across Cloudflare locations. Simultaneous reads with identical URLs and validators share one request. A later forced refresh still contacts GitHub and can revalidate the stored JSON with an ETag.
+Agentsweb coordinates anonymous GitHub repository metadata requests by Cloudflare location. One location’s cooldown no longer stops reads everywhere. Within each quota, simultaneous reads with identical URLs and validators share one request. A later forced refresh still contacts GitHub and can revalidate the stored JSON with an ETag.
 
 Try a fresh read of this repository.
 
@@ -176,7 +176,7 @@ npm run benchmark
 AGENTSWEB_BASE_URL=https://your-preview.workers.dev npm run benchmark
 ```
 
-The separate daily benchmark forces a fresh read of the deployment’s own documentation, parses fresh repository JSON, retrieves three public documentation pages, asks natural questions, verifies exact passage offsets against the stored Markdown, checks response bounds and probes dependency health/metrics. The repository probe requires a fresh origin validation, a content hash, timestamps and the correct parsed `full_name`. Failed requests and empty expected results fail the run. When a request fails, the summary includes available error codes, upstream HTTP status and retry delay without printing response bodies. The scheduled benchmark targets production. For a manual preview run, select the preview checkbox or run `gh workflow run benchmark.yml -f preview=true`. JSON artifacts remain available for 30 days. This is a small dated sample, not a general quality or uptime claim.
+The separate daily benchmark forces a fresh read of the deployment’s own documentation, parses fresh repository JSON, retrieves three public documentation pages, asks natural questions, verifies exact passage offsets against the stored Markdown, checks response bounds and probes dependency health/metrics. The repository probe requires a fresh origin validation, a content hash, timestamps and the correct parsed `full_name`. If GitHub explicitly reports a quota wait of up to one hour, Actions waits until the reset and retries the same forced refresh once. The report records the initial 502, the requested delay and the final result. No other errors trigger retries. A failed second request or a missing assertion fails the run. Local benchmarks fail immediately by default. Set `AGENTSWEB_WAIT_FOR_GITHUB=true` to opt into the same wait locally. When a request fails, the summary includes available error codes, upstream HTTP status and retry delay without printing response bodies. The scheduled benchmark targets production. For a manual preview run, select the preview checkbox or run `gh workflow run benchmark.yml -f preview=true`. JSON artifacts remain available for 30 days. This is a small dated sample, not a general quality or uptime claim.
 
 ## API compatibility
 
@@ -195,7 +195,7 @@ npx wrangler queues create agentsweb-preview-revalidate-dlq --env preview --mess
 npx wrangler queues create agentsweb-revalidate-dlq --env='' --message-retention-period-secs 604800
 ```
 
-When upgrading from 2.4.x, keep the project access settings and verify the queue consumer and cron triggers. Version 2.4.3 adds no D1 tables. Wrangler applies the `github-repositories-v1` Durable Object migration on first deployment. The `GITHUB_REPOSITORIES` binding uses one coordinator in each environment. Only the quota deadline persists there. Cached documents still use D1 and KV.
+When upgrading from 2.4.x, keep the project access settings and verify the queue consumer and cron triggers. Version 2.4.3 adds no D1 tables. Wrangler applies the `github-repositories-v1` Durable Object migration on first deployment. The `GITHUB_REPOSITORIES` binding groups anonymous reads by the Cloudflare location in `request.cf.colo`. Background tasks without a location share a coordinator. A configured OAuth client uses a single coordinator per environment across all locations. Only the quota deadline persists there. Cached documents still use D1 and KV.
 
 For a dedicated [GitHub public API allowance](https://docs.github.com/en/rest/using-the-rest-api/rate-limits-for-the-rest-api#primary-rate-limit-for-oauth-apps), set the encrypted Worker secret `GITHUB_PUBLIC_CLIENT` separately for preview and production using `wrangler secret put`. Enter an OAuth app’s `client_id:client_secret` at the prompt. Keep the value out of source control, command arguments and Actions logs. Never supply a personal token. Unconfigured deployments use GitHub’s shared anonymous quota.
 

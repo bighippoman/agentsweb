@@ -8,7 +8,7 @@
     "predeploy": "npm run check",
     "deploy": "wrangler deploy",
     "test": "vitest run",
-    "check": "npm run typecheck && npm test && npm run test:ui",
+    "check": "npm run typecheck && npm test && node --test scripts/repository-probe.test.mjs && npm run test:ui",
     "benchmark": "node scripts/benchmark.mjs",
     "test:ui": "node scripts/check-site-ui.mjs",
     "test:workspace:live": "node scripts/check-workspace-live.mjs"
