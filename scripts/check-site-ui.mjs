@@ -187,7 +187,7 @@ const recoveryStatus = {
   status: "ok", checked_at: "2026-12-03T00:00:00Z",
   dependencies: {
     d1: { ok: true }, kv: { ok: true },
-    queue: { ok: true, probe_ok: true, backlog_count: 0, backlog_bytes: 0, oldest_message_age_seconds: 0, recovery_pending: 337, warning: "Legacy verification records await recovery" },
+    queue: { ok: true, probe_ok: true, backlog_count: 0, backlog_bytes: 0, oldest_message_age_seconds: 0, recovery_pending: 337, dead_letter_count: 2, warning: "Legacy verification records await recovery" },
   },
   metrics: { pending_jobs: 0, oldest_job_age_seconds: 0, recovery_jobs: 337, legacy_recovery_jobs: 337, oldest_recovery_age_seconds: 900000, failed_jobs: 0 },
 };
@@ -198,6 +198,7 @@ assert.equal(dashboard.document.getElementById("service-status-title").textConte
 assert.deepEqual([...dashboard.document.querySelectorAll("#queue-live-metrics dd")].map((n) => n.textContent), ["0", "0", "0"]);
 const recordValues = Object.fromEntries([...dashboard.document.querySelectorAll("#verification-metrics > div")].map((group) => [group.querySelector("dt").textContent, group.querySelector("dd").textContent]));
 assert.equal(recordValues["Active verification records"], "0");
+assert.equal(recordValues["Failed deliveries retained for review"], "2");
 assert.equal(recordValues["Records awaiting recovery"], "337");
 assert.equal(recordValues["Legacy records within recovery"], "337");
 assert.match(dashboard.document.getElementById("queue-recovery-note").textContent, /337 records still need recovery/);

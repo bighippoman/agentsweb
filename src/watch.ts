@@ -184,13 +184,33 @@ export async function watchFailure(
   reason = "No readable public content was retrieved",
   attemptedAt = Date.now(),
 ): Promise<void> {
+  await watchFailureStatement(env, url, reason, attemptedAt).run();
+}
+
+export function watchFailureStatement(
+  env: Env,
+  url: string,
+  reason = "No readable public content was retrieved",
+  attemptedAt = Date.now(),
+  queuedAt?: number,
+) {
   // A slow failed attempt must never erase a newer successful observation.
-  await env.DB.prepare(
+  const guard =
+    queuedAt === undefined
+      ? ""
+      : " AND EXISTS(SELECT 1 FROM jobs WHERE url=? AND queued_at=? AND status IN ('pending','retrying'))";
+  return env.DB.prepare(
     `UPDATE collection_sources SET status='unavailable',last_checked_at=?,error=? WHERE url=?
-    AND COALESCE(last_checked_at,0)<=? AND NOT EXISTS(SELECT 1 FROM documents WHERE url=? AND COALESCE(checked_at,retrieved_at)>?)`,
-  )
-    .bind(attemptedAt, reason, url, attemptedAt, url, attemptedAt)
-    .run();
+    AND COALESCE(last_checked_at,0)<=? AND NOT EXISTS(SELECT 1 FROM documents WHERE url=? AND COALESCE(checked_at,retrieved_at)>?)${guard}`,
+  ).bind(
+    attemptedAt,
+    reason,
+    url,
+    attemptedAt,
+    url,
+    attemptedAt,
+    ...(queuedAt === undefined ? [] : [url, queuedAt]),
+  );
 }
 
 export function sourceView(source: CollectionSource) {

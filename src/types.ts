@@ -2,6 +2,7 @@ export interface Env {
   CACHE: KVNamespace;
   DB: D1Database;
   REVALIDATE: Queue<import("./project-types.js").ResearchQueueMessage>;
+  REVALIDATE_DLQ?: Pick<Queue, "metrics">;
   ADMIN_SECRET: string;
   CF_API_TOKEN?: string;
   CF_ACCOUNT_ID?: string;

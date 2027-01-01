@@ -14,6 +14,7 @@ import {
 } from "./store.js";
 import { normalizeUrl } from "./url-identity.js";
 import type { Env, Document, RetrievalFailure } from "./types.js";
+import { isDatabaseError } from "./d1.js";
 import { metric } from "./metrics.js";
 
 interface LiveResult {
@@ -58,6 +59,8 @@ async function provider(
     ).catch(() => {});
     return result;
   } catch (error) {
+    // An unavailable policy store is not a failed origin or a reason to try a mirror.
+    if (isDatabaseError(error)) throw error;
     const expectedFailure = error instanceof RetrievalError;
     await metric(
       env,
@@ -128,6 +131,7 @@ export async function retrieve(
   try {
     await policyCheck(url);
   } catch (error) {
+    if (isDatabaseError(error)) throw error;
     if (error instanceof RetrievalError) failed(error.failure);
     return unavailable();
   }
@@ -177,6 +181,7 @@ export async function retrieve(
     try {
       await allowed(url);
     } catch (error) {
+      if (isDatabaseError(error)) throw error;
       if (error instanceof RetrievalError) failed(error.failure);
       return unavailable();
     }
@@ -287,6 +292,7 @@ export async function retrieve(
       );
       return direct;
     } catch (error) {
+      if (isDatabaseError(error)) throw error;
       if (error instanceof RetrievalError) {
         failed(error.failure);
         if (error.terminal) return unavailable();
@@ -343,7 +349,8 @@ export async function retrieve(
       );
     try {
       return await Promise.any(hosted);
-    } catch {
+    } catch (error) {
+      if (isDatabaseError(error)) throw error;
       if (signal.aborted || !options.allowArchive) return unavailable();
     }
     // Historical sources are opt-in and are never allowed to outrun live ones.

@@ -20,8 +20,9 @@ if ($('status-app')) {
       Object.entries(data.dependencies || {}).forEach(([key,value]) => {
         const card = node('article',null,'surface');
         const recovery = key === 'queue' && value.recovery_pending > 0;
-        const label = !value.ok ? 'Needs attention' : recovery ? 'Responding · recovery pending' : 'Responding';
-        card.append(node('h3',names[key] || key),badge(label,!value.ok ? 'unavailable' : recovery ? 'partial' : 'ok'));
+        const attention = key === 'queue' && value.dead_letter_count > 0;
+        const label = !value.ok ? 'Needs attention' : recovery ? 'Responding · recovery pending' : attention ? 'Review failed deliveries' : 'Responding';
+        card.append(node('h3',names[key] || key),badge(label,!value.ok ? 'unavailable' : recovery || attention ? 'partial' : 'ok'));
         const detail = value.error || value.reason || value.warning || (key === 'queue' ? 'Live queue measurements and verification records are shown separately below.' : value.latency_ms != null ? 'Probe completed in '+value.latency_ms+' ms.' : 'Live dependency probe.');
         card.append(node('p',detail));
         if (value.warning && value.warning !== detail) card.append(node('p',value.warning));
@@ -49,6 +50,7 @@ if ($('status-app')) {
       Object.entries(recordLabels).forEach(([key,label]) => {
         if (data.metrics?.[key] != null) metricGroup(records,label,databaseAvailable ? data.metrics[key] : null);
       });
+      if ('dead_letter_count' in queue) metricGroup(records,'Failed deliveries retained for review',queue.dead_letter_count);
       const recoveryCount = databaseAvailable ? Number(data.metrics?.recovery_jobs ?? queue.recovery_pending ?? 0) : null;
       $('queue-recovery-note').textContent = !databaseAvailable ? 'Verification records are unavailable while the database probe is failing.' : recoveryCount > 0 ? recoveryCount.toLocaleString()+' records still need recovery. Their age measures unresolved work in the database, not live queue delay. Legacy records can remain after the original message is gone.' : 'Database records track verification attempts separately from queue messages. Record age is not a measurement of live queue delay.';
       const providers = $('provider-status');
