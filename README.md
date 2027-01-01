@@ -10,6 +10,22 @@ An evidence-based research workspace, readable web content and a searchable publ
 - [Service status](https://agentsweb.org/status)
 - [Daily public API benchmark](https://github.com/bighippoman/agentsweb/actions/workflows/benchmark.yml)
 
+## What changed in 2.4.3
+
+Agentsweb now coordinates public GitHub repository metadata requests across Cloudflare locations. Simultaneous reads with identical URLs and validators share one request. A later forced refresh still contacts GitHub and can revalidate the stored JSON with an ETag.
+
+Try a fresh read of this repository.
+
+```sh
+curl -fsSG 'https://agentsweb.org/fetch' \
+  --data-urlencode 'url=https://api.github.com/repos/bighippoman/agentsweb' \
+  --data-urlencode 'refresh=true' \
+  --data-urlencode 'expected_text=bighippoman/agentsweb' |
+  jq '{source, cached, validation, completeness, repository: (.markdown | fromjson | .full_name)}'
+```
+
+The result should identify `bighippoman/agentsweb` with `source: "origin"`, `cached: false` and `completeness: "complete"`. The `markdown` field contains the original JSON text. If GitHub throttles requests, the API returns HTTP 502 with `failure.code: "rate_limited"`. Wait for the indicated `Retry-After` seconds before trying again. The same delay is available in `failure.retry_after_seconds`. A failed refresh leaves the last verified body intact. A regular GitHub access denial remains terminal.
+
 ## What changed in 2.4.2
 
 Agentsweb can retrieve its own [API documentation](https://agentsweb.org/docs) directly on both production domains. The Worker converts the same public page that a browser receives into Markdown. It checks the published robots rules and removal records at each redirect, and uses the usual cache, content hashes and passage offsets. The home and integrations pages now include all their sections.
@@ -41,7 +57,7 @@ Public `application/pdf` responses use the configured Cloudflare text-extraction
 
 For dynamic pages, pass `expected_text` to `/fetch` to verify a known record before accepting a result. The check accepts 1–256 characters, ignores case and whitespace differences, and runs before the output is sliced. A loading indicator or a missing record can trigger hosted rendering. If verification fails, the API returns an unavailable result and keeps the previous document.
 
-When retrieval cannot produce a document, `/fetch` returns HTTP 502 with `completeness: "unavailable"` and a structured `failure`: `code`, `stage`, `message`, `retryable`, and optional `http_status` or `content_type`. Codes are `blocked_url`, `removed`, `robots_denied`, `access_denied`, `http_error`, `partial_response`, `unsupported_type`, `invalid_text`, `invalid_json`, `pdf_unavailable`, `conversion_budget`, `conversion_failed`, `content_not_ready`, `renderer_budget`, and `unavailable`. Stages are `policy`, `origin`, `conversion`, or `provider`. Invalid `expected_text` or a rejected input URL returns HTTP 400. An existing removal rule returns HTTP 451 before retrieval. Other early checks can return their own HTTP status, such as 429 for rate limiting. Required-phrase checks retain URL, robots and access policies and use live sources. A match establishes the presence of text. Use `refresh=true` when a fresh retrieval is needed.
+When retrieval cannot produce a document, `/fetch` returns HTTP 502 with `completeness: "unavailable"` and a structured `failure`: `code`, `stage`, `message`, `retryable`, and optional `http_status` or `content_type`. Codes are `rate_limited`, `blocked_url`, `removed`, `robots_denied`, `access_denied`, `http_error`, `partial_response`, `unsupported_type`, `invalid_text`, `invalid_json`, `pdf_unavailable`, `conversion_budget`, `conversion_failed`, `content_not_ready`, `renderer_budget`, and `unavailable`. Stages are `policy`, `origin`, `conversion`, or `provider`. Invalid `expected_text` or a rejected input URL returns HTTP 400. An existing removal rule returns HTTP 451 before retrieval. Other early checks can return their own HTTP status, such as 429 for rate limiting. Required-phrase checks retain URL, robots and access policies and use live sources. A match establishes the presence of text. Use `refresh=true` when a fresh retrieval is needed.
 
 ```sh
 curl -G 'https://agentsweb.org/fetch' \
@@ -160,7 +176,7 @@ npm run benchmark
 AGENTSWEB_BASE_URL=https://your-preview.workers.dev npm run benchmark
 ```
 
-The separate daily benchmark forces a fresh read of the deployment’s own documentation, parses fresh repository JSON, retrieves three public documentation pages, asks natural questions, verifies exact passage offsets against the stored Markdown, checks response bounds and probes dependency health/metrics. Failed requests and empty expected results fail the run. JSON artifacts remain available for 30 days. This is a small dated sample, not a general quality or uptime claim.
+The separate daily benchmark forces a fresh read of the deployment’s own documentation, parses fresh repository JSON, retrieves three public documentation pages, asks natural questions, verifies exact passage offsets against the stored Markdown, checks response bounds and probes dependency health/metrics. The repository probe requires a fresh origin validation, a content hash, timestamps and the correct parsed `full_name`. Failed requests and empty expected results fail the run. When a request fails, the summary includes available error codes, upstream HTTP status and retry delay without printing response bodies. The scheduled benchmark targets production. For a manual preview run, select the preview checkbox or run `gh workflow run benchmark.yml -f preview=true`. JSON artifacts remain available for 30 days. This is a small dated sample, not a general quality or uptime claim.
 
 ## API compatibility
 
@@ -179,7 +195,11 @@ npx wrangler queues create agentsweb-preview-revalidate-dlq --env preview --mess
 npx wrangler queues create agentsweb-revalidate-dlq --env='' --message-retention-period-secs 604800
 ```
 
-For an upgrade from 2.4.0 or 2.4.1, keep the existing project access settings and verify the queue consumer and cron triggers after deployment. Version 2.4.2 requires no new migration.
+When upgrading from 2.4.x, keep the project access settings and verify the queue consumer and cron triggers. Version 2.4.3 adds no D1 tables. Wrangler applies the `github-repositories-v1` Durable Object migration on first deployment. The `GITHUB_REPOSITORIES` binding uses one coordinator in each environment. Only the quota deadline persists there. Cached documents still use D1 and KV.
+
+For a dedicated [GitHub public API allowance](https://docs.github.com/en/rest/using-the-rest-api/rate-limits-for-the-rest-api#primary-rate-limit-for-oauth-apps), set the encrypted Worker secret `GITHUB_PUBLIC_CLIENT` separately for preview and production using `wrangler secret put`. Enter an OAuth app’s `client_id:client_secret` at the prompt. Keep the value out of source control, command arguments and Actions logs. Never supply a personal token. Unconfigured deployments use GitHub’s shared anonymous quota.
+
+The coordinator attaches app credentials only to HTTPS GET requests for repository metadata on `api.github.com` with no query string. Redirects return to the normal public URL, removal and robots checks. The app uses no user sign-in. GitHub responses must identify the repository as public before authenticated JSON can enter the shared cache.
 
 Set `PUBLIC_SITE_ORIGINS` to the exact comma-separated HTTPS origins served by the deployed Worker. Production lists both custom domains in `wrangler.toml`. For preview, set `PREVIEW_ORIGIN` to the preview Worker's own HTTPS origin without a path or trailing slash. Keep production hosts out of this setting in preview so a preview build cannot stand in for the production site.
 

@@ -1,5 +1,7 @@
 export interface Env {
   CACHE: KVNamespace;
+  GITHUB_REPOSITORIES?: DurableObjectNamespace;
+  GITHUB_PUBLIC_CLIENT?: string;
   PUBLIC_SITE_ORIGINS?: string;
   DB: D1Database;
   REVALIDATE: Queue<import("./project-types.js").ResearchQueueMessage>;
@@ -49,6 +51,7 @@ export interface RetrievalFailure {
     | "removed"
     | "robots_denied"
     | "access_denied"
+    | "rate_limited"
     | "http_error"
     | "partial_response"
     | "unsupported_type"
@@ -64,6 +67,7 @@ export interface RetrievalFailure {
   message: string;
   retryable: boolean;
   http_status?: number;
+  retry_after_seconds?: number;
   content_type?: string;
 }
 

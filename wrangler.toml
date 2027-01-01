@@ -5,6 +5,14 @@ compatibility_flags = ["nodejs_compat"]
 workers_dev = false
 preview_urls = false
 
+[[durable_objects.bindings]]
+name = "GITHUB_REPOSITORIES"
+class_name = "GitHubRepositories"
+
+[[migrations]]
+tag = "github-repositories-v1"
+new_sqlite_classes = ["GitHubRepositories"]
+
 [ai]
 binding = "AI"
 
@@ -70,6 +78,10 @@ workers_dev = true
 preview_urls = true
 routes = []
 compatibility_flags = ["nodejs_compat", "global_fetch_strictly_public"]
+
+[[env.preview.durable_objects.bindings]]
+name = "GITHUB_REPOSITORIES"
+class_name = "GitHubRepositories"
 
 [env.preview.ai]
 binding = "AI"
