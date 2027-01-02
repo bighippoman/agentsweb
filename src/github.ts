@@ -144,6 +144,16 @@ export class GitHubRepositories extends DurableObject<Env> {
       }
     }
     const result = new Headers(response.headers);
+    // Report only the authentication method, never credentials or quota usage.
+    // A configured secret alone is insufficient proof of an authenticated read.
+    result.delete("x-agentsweb-github-auth");
+    if (
+      client &&
+      (response.status === 200 || response.status === 304) &&
+      result.get("x-ratelimit-resource") === "core" &&
+      Number(result.get("x-ratelimit-limit")) >= 5000
+    )
+      result.set("x-agentsweb-github-auth", "oauth-app");
     result.delete("set-cookie");
     result.delete("x-agentsweb-cooldown");
     if (body === null) result.delete("content-length");

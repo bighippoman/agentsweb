@@ -10,6 +10,23 @@ An evidence-based research workspace, readable web content and a searchable publ
 - [Service status](https://agentsweb.org/status)
 - [Daily public API benchmark](https://github.com/bighippoman/agentsweb/actions/workflows/benchmark.yml)
 
+## What changed in 2.4.4
+
+Agentsweb uses a dedicated GitHub OAuth app for public repository metadata. Both production domains and the isolated preview share the app’s [GitHub API allowance](https://docs.github.com/en/rest/using-the-rest-api/rate-limits-for-the-rest-api#primary-rate-limit-for-oauth-apps). The service needs no personal token or user sign-in. Private repositories stay out of the public cache.
+
+The [daily benchmark](https://github.com/bighippoman/agentsweb/actions/workflows/benchmark.yml) makes one forced repository read. It requires verified app authentication and fails immediately if GitHub throttles that request. The report records `repository_attempts: 1` and `quota_waits: []` on a clean run.
+
+To verify a deployment, run `AGENTSWEB_REQUIRE_GITHUB_APP=true npm run benchmark`. To inspect just the authentication header, use the following command.
+
+```sh
+curl -fsSG 'https://agentsweb.org/fetch' -D - -o /dev/null \
+  --data-urlencode 'url=https://api.github.com/repos/bighippoman/agentsweb' \
+  --data-urlencode 'refresh=true' |
+  grep -i '^x-agentsweb-github-auth:'
+```
+
+A fresh GitHub response or a successful HTTP 304 revalidation carries `X-Agentsweb-GitHub-Auth: oauth-app` when GitHub confirms the app’s quota. Ordinary cache hits omit the header. The Worker keeps credentials and remaining quota counts out of the public response.
+
 ## What changed in 2.4.3
 
 Agentsweb coordinates anonymous GitHub repository metadata requests by Cloudflare location. One location’s cooldown no longer stops reads everywhere. Within each quota, simultaneous reads with identical URLs and validators share one request. A later forced refresh still contacts GitHub and can revalidate the stored JSON with an ETag.
@@ -176,7 +193,9 @@ npm run benchmark
 AGENTSWEB_BASE_URL=https://your-preview.workers.dev npm run benchmark
 ```
 
-The separate daily benchmark forces a fresh read of the deployment’s own documentation, parses fresh repository JSON, retrieves three public documentation pages, asks natural questions, verifies exact passage offsets against the stored Markdown, checks response bounds and probes dependency health/metrics. The repository probe requires a fresh origin validation, a content hash, timestamps and the correct parsed `full_name`. If GitHub explicitly reports a quota wait of up to one hour, Actions waits until the reset and retries the same forced refresh once. The report records the initial 502, the requested delay and the final result. No other errors trigger retries. A failed second request or a missing assertion fails the run. Local benchmarks fail immediately by default. Set `AGENTSWEB_WAIT_FOR_GITHUB=true` to opt into the same wait locally. When a request fails, the summary includes available error codes, upstream HTTP status and retry delay without printing response bodies. The scheduled benchmark targets production. For a manual preview run, select the preview checkbox or run `gh workflow run benchmark.yml -f preview=true`. JSON artifacts remain available for 30 days. This is a small dated sample, not a general quality or uptime claim.
+The separate daily benchmark forces a fresh read of the deployment’s own documentation, parses fresh repository JSON, retrieves three public documentation pages, asks natural questions, verifies exact passage offsets against the stored Markdown, checks response bounds and probes dependency health/metrics. The repository probe requires a fresh origin validation, a content hash, timestamps and the correct parsed `full_name`. On GitHub Actions, this check requires an authenticated public repository and a single attempt. A quota failure stops that check without waiting or retrying. The other checks still run. For local diagnostics only, `AGENTSWEB_WAIT_FOR_GITHUB=true` allows one retry after a GitHub quota reset of up to an hour.
+
+Failed requests include the available error codes, upstream HTTP status and retry delay without printing response bodies. The scheduled benchmark targets production. Select the preview checkbox or run `gh workflow run benchmark.yml -f preview=true` for a manual preview run. JSON artifacts remain available for 30 days. This is a small dated sample, not a general quality or uptime claim.
 
 ## API compatibility
 
@@ -197,9 +216,24 @@ npx wrangler queues create agentsweb-revalidate-dlq --env='' --message-retention
 
 When upgrading from 2.4.x, keep the project access settings and verify the queue consumer and cron triggers. Version 2.4.3 adds no D1 tables. Wrangler applies the `github-repositories-v1` Durable Object migration on first deployment. The `GITHUB_REPOSITORIES` binding groups anonymous reads by the Cloudflare location in `request.cf.colo`. Background tasks without a location share a coordinator. A configured OAuth client uses a single coordinator per environment across all locations. Only the quota deadline persists there. Cached documents still use D1 and KV.
 
-For a dedicated [GitHub public API allowance](https://docs.github.com/en/rest/using-the-rest-api/rate-limits-for-the-rest-api#primary-rate-limit-for-oauth-apps), set the encrypted Worker secret `GITHUB_PUBLIC_CLIENT` separately for preview and production using `wrangler secret put`. Enter an OAuth app’s `client_id:client_secret` at the prompt. Keep the value out of source control, command arguments and Actions logs. Never supply a personal token. Unconfigured deployments use GitHub’s shared anonymous quota.
+### GitHub public metadata credentials
 
-The coordinator attaches app credentials only to HTTPS GET requests for repository metadata on `api.github.com` with no query string. Redirects return to the normal public URL, removal and robots checks. The app uses no user sign-in. GitHub responses must identify the repository as public before authenticated JSON can enter the shared cache.
+[Register a dedicated OAuth app](https://docs.github.com/en/apps/oauth-apps/building-oauth-apps/creating-an-oauth-app) for the service. GitHub requires a callback URL at registration. Use a fixed HTTPS URL on a domain you control. Agentsweb does not start a user authorization flow or exchange authorization codes. Keep wildcard callbacks and device flow disabled.
+
+Store the app’s `client_id:client_secret` pair at each encrypted Wrangler prompt. Test preview before enabling production.
+
+```sh
+npx wrangler secret put GITHUB_PUBLIC_CLIENT --env preview
+AGENTSWEB_REQUIRE_GITHUB_APP=true AGENTSWEB_BASE_URL="$PREVIEW_ORIGIN" npm run benchmark
+npx wrangler secret put GITHUB_PUBLIC_CLIENT --env=''
+AGENTSWEB_REQUIRE_GITHUB_APP=true npm run benchmark
+```
+
+Use the preview Worker’s HTTPS origin for `PREVIEW_ORIGIN`. Keep credentials out of command arguments, Git, Actions and logs. To rotate, generate a replacement in GitHub and verify it in both environments before revoking the previous secret. Without a configured client the Worker uses GitHub’s shared anonymous quota, and the dedicated authentication check will fail.
+
+Only HTTPS GET requests for public repository metadata on `api.github.com` with no query string receive the app credential. The Worker checks each redirect against the public URL, removal and robots policies. It only caches authenticated JSON if GitHub identifies the repository as public.
+
+### Worker deployment
 
 Set `PUBLIC_SITE_ORIGINS` to the exact comma-separated HTTPS origins served by the deployed Worker. Production lists both custom domains in `wrangler.toml`. For preview, set `PREVIEW_ORIGIN` to the preview Worker's own HTTPS origin without a path or trailing slash. Keep production hosts out of this setting in preview so a preview build cannot stand in for the production site.
 

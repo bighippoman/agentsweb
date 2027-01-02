@@ -292,3 +292,56 @@ it("isolates anonymous waits by trusted Cloudflare colo and keeps app quotas glo
   ]);
   expect(requests).toHaveLength(0);
 });
+
+it("reports app verification on a fresh fetch and 304, never on cache hits or foreign headers", async () => {
+  const header = "X-Agentsweb-GitHub-Auth";
+  const other = "https://public.example.org/foreign.json";
+  const requests = mockOrigin(
+    other,
+    new Response(body, {
+      headers: { "Content-Type": "application/json", [header]: "oauth-app" },
+    }),
+  );
+  const stub = vi.fn(
+    async () =>
+      new Response(null, { status: 304, headers: { [header]: "oauth-app" } }),
+  );
+  stub.mockResolvedValueOnce(
+    new Response(body, {
+      headers: {
+        "content-type": "application/json",
+        etag,
+        [header]: "oauth-app",
+      },
+    }),
+  );
+  const service = {
+    ...bindings,
+    GITHUB_REPOSITORIES: { getByName: () => ({ fetch: stub }) } as any,
+    GITHUB_PUBLIC_CLIENT: "app:secret",
+  };
+  async function read(url: string, refresh: boolean) {
+    const ctx = createExecutionContext();
+    const location = new URL("https://agentsweb.org/fetch");
+    location.search = new URLSearchParams({
+      url,
+      refresh: String(refresh),
+    }).toString();
+    const result = await worker.fetch(new Request(location), service, ctx);
+    await waitOnExecutionContext(ctx);
+    expect(result.status).toBe(200);
+    return result;
+  }
+  const fresh = await read(repo, true);
+  expect(fresh.headers.get(header)).toBe("oauth-app");
+  expect((await read(repo, false)).headers.has(header)).toBe(false);
+  const updated = await read(repo, true);
+  expect(updated.headers.get(header)).toBe("oauth-app");
+  expect(await updated.json()).toMatchObject({
+    validation: "not_modified",
+    cached: false,
+  });
+  expect((await read(other, true)).headers.has(header)).toBe(false);
+  expect(requests.map((r) => r.url)).toEqual([other]);
+  expect(stub).toHaveBeenCalledTimes(2);
+});
