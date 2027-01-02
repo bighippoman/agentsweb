@@ -213,3 +213,44 @@ it("keeps a valid retry delay when the reset time is malformed", () => {
     ),
   ).toBe(305);
 });
+
+it.each([
+  ["app:secret", 200, "5000", "core", true],
+  ["app:secret", 304, "5000", "core", true],
+  ["app:secret", 200, "60", "core", false],
+  ["app:secret", 200, "5000", "search", false],
+  [undefined, 200, "5000", "core", false],
+  ["app:secret", 403, "5000", "core", false],
+] as const)(
+  "checks the app quota for %s HTTP %s with %s %s requests",
+  async (client, status, limit, resource, verified) => {
+    vi.stubGlobal(
+      "fetch",
+      async () =>
+        new Response(
+          status === 304
+            ? null
+            : JSON.stringify({ private: false, visibility: "public" }),
+          {
+            status,
+            headers: {
+              "Content-Type": "application/json",
+              "X-RateLimit-Limit": limit,
+              "X-RateLimit-Resource": resource,
+              "X-Agentsweb-GitHub-Auth": "injected",
+            },
+          },
+        ),
+    );
+    await runInDurableObject(coordinator(), async (_, ctx) => {
+      const service = new GitHubRepositories(ctx, {
+        ...env,
+        GITHUB_PUBLIC_CLIENT: client,
+      });
+      const response = await service.fetch(new Request(repo));
+      expect(response.headers.get("X-Agentsweb-GitHub-Auth")).toBe(
+        verified ? "oauth-app" : null,
+      );
+    });
+  },
+);

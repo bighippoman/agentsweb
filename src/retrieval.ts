@@ -1,4 +1,4 @@
-import { githubDelay, repositoryFetcher } from "./github.js";
+import { githubDelay, isRepository, repositoryFetcher } from "./github.js";
 import { safeFetch, publicUrl } from "./transport.js";
 import { robotsAllows, robotsPathAllowed } from "./robots.js";
 import { publicSitePage, siteRobots } from "./site.js";
@@ -25,6 +25,7 @@ interface LiveResult {
   source_kind: "live" | "archive";
   archived_at?: string;
   notModified?: boolean;
+  githubApp?: boolean;
   origin_etag?: string | null;
   origin_last_modified?: string | null;
   final_url?: string | null;
@@ -254,6 +255,12 @@ export async function retrieve(
                 conditional && target === previous.final_url ? validators : {},
             },
           );
+          // Trust only the final GitHub hop through our repository binding.
+          const githubApp =
+            !!env.GITHUB_PUBLIC_CLIENT &&
+            !!env.GITHUB_REPOSITORIES &&
+            isRepository(new URL(response.url)) &&
+            response.headers.get("x-agentsweb-github-auth") === "oauth-app";
           if (
             response.status === 304 &&
             previous &&
@@ -265,6 +272,7 @@ export async function retrieve(
               source: previous.source,
               source_kind: "live",
               notModified: true,
+              githubApp,
               final_url: response.url,
               content_type: previous.content_type,
               origin_etag: response.headers.get("etag") ?? previous.origin_etag,
@@ -332,6 +340,7 @@ export async function retrieve(
             renderableUrl = response.url;
           return ready({
             ...formatted,
+            githubApp,
             source_kind: "live",
             final_url: response.url,
             origin_etag: response.headers.get("etag"),
@@ -461,7 +470,7 @@ export async function fetchDocument(
     colo?: unknown;
     onFailure?: (failure: RetrievalFailure) => void;
   } = {},
-): Promise<{ doc: Document; cached: boolean } | null> {
+): Promise<{ doc: Document; cached: boolean; githubApp?: boolean } | null> {
   const cached = await readDocument(env, url),
     maxAge = options.maxAge ?? 3600;
   if (options.recordAccess !== false) await touchDocument(env, url);
@@ -484,12 +493,14 @@ export async function fetchDocument(
   const started = Date.now();
   const result = await retrieve(env, url, { ...options, previous: cached });
   if (!result) return null;
+  // Never persist an authentication signal on the cached document.
+  const auth = result.githubApp ? { githubApp: true } : {};
   if (result.notModified && cached) {
     const doc = await revalidateDocument(env, cached, started, {
       etag: result.origin_etag,
       lastModified: result.origin_last_modified,
     });
-    return doc ? { doc, cached: false } : null;
+    return doc ? { doc, cached: false, ...auth } : null;
   }
   // Historical fallback is specific to this opt-in request. It must not
   // replace live content or appear on subsequent default cache-only reads.
@@ -528,7 +539,7 @@ export async function fetchDocument(
     content_type: result.content_type ?? null,
   });
   if (options.recordAccess !== false) await touchDocument(env, url);
-  return { doc, cached: false };
+  return { doc, cached: false, ...auth };
 }
 
 export function providerStatus() {

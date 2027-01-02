@@ -32,7 +32,7 @@ const headers = {
   "Access-Control-Allow-Methods":
     "GET, HEAD, PUT, POST, PATCH, DELETE, OPTIONS",
   "Access-Control-Allow-Headers": "Content-Type, Authorization, If-None-Match, X-Agentsweb-Grant",
-  "Access-Control-Expose-Headers": "X-Agentsweb-Grant, Retry-After",
+  "Access-Control-Expose-Headers": "X-Agentsweb-Grant, Retry-After, X-Agentsweb-GitHub-Auth",
   "X-Content-Type-Options": "nosniff",
   "Referrer-Policy": "no-referrer",
   "X-Frame-Options": "DENY",
@@ -165,7 +165,7 @@ async function stats(env: Env) {
     rejected: values.rejected ?? 0,
     counters_since: "2026-11-02",
     search: "D1 FTS5",
-    version: "2.4.3",
+    version: "2.4.4",
   };
 }
 
@@ -412,6 +412,8 @@ async function handle(
           : {},
       );
     const response = documentResponse(result.doc, p, request, result.cached);
+    if (result.githubApp && response.ok)
+      response.headers.set("X-Agentsweb-GitHub-Auth", "oauth-app");
     response.headers.set(
       "Server-Timing",
       `retrieval;dur=${Date.now() - started}`,
